@@ -145,8 +145,9 @@ window.mando {{ background: transparent; }}
 .cajon .seccion.primera {{ margin-top: 0; }}
 .cajon .hora {{ font-size: 36px; font-weight: 700; font-feature-settings: "tnum"; }}
 .cajon .cambiado {{ color: #F2B25C; }}
-.cajon *:focus-visible {{ outline: 2px solid {color15}; outline-offset: 2px; }}
-.cajon .dia:focus-visible {{ outline: none; }}  /* (el foco, en el sol: el contorno rodeaba la barra entera al abrir) */
+/* Solo en lo que se maneja: GTK marca también como :focus-visible todas las cajas que contienen el foco. La barra del día no va aquí:
+   su foco se pinta en el sol */
+.cajon button:focus-visible, .cajon switch:focus-visible, .cajon scale:focus-visible slider {{ outline: 2px solid {color15}; outline-offset: 2px; }}
 
 .cajon button {{ border-radius: 11px; padding: 8px 14px; background: linear-gradient(to bottom, #232833, #1A1E26);
   box-shadow: inset 0 0 0 1px rgba(255,255,255,0.07), inset 0 1px 0 rgba(255,255,255,0.07), 0 1px 3px rgba(0,0,0,0.45);
