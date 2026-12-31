@@ -1,0 +1,21 @@
+# todo lo regenerable (fotogramas, caché astronómica, sonidos): borrarlo = se rehace
+/cache
+# no se regenera sin red, pero no es código: va en la copia de seguridad, no en git
+/recursos/efemerides
+/recursos/vendor
+# lo que dejan las pruebas
+/pruebas/salidas
+__pycache__/
+*.log
+*.tmp.npz
+# copias de seguridad y papelera de la revisión
+_copia/
+_papelera/
+
+# los sonidos propios del usuario (recursos/sonido/propios): suyos, fuera de git
+/recursos/sonido/propios/*
+!/recursos/sonido/propios/LEEME.md
+# la melodía del usuario (suya: no va a git)
+/recursos/sonido/silbido.*
+# los cumpleaños y fechas de cada uno: privados (la plantilla, config/fechas.ejemplo.toml)
+/config/fechas.toml

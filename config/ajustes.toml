@@ -1,0 +1,283 @@
+# Ajustes de «Párate a mirar» — todo lo que puedes tocar a mano, en un solo sitio.
+#
+# · El fondo relee este archivo solo al cambiarlo (no hace falta reiniciar nada).
+# · Si tiene un error, sigue con la última versión buena y lo apunta en ~/.local/state/outer-wallpaper/panel.log.
+# · Los interruptores del menú de rofi (outer-menu → Interruptores) van por encima de esto: se guardan en
+#   ~/.local/state/outer-wallpaper/ajustes.json. Si algo no cambia al editarlo aquí, mira si el menú lo tiene puesto.
+# · Las líneas que empiezan por «# clave = …» son el valor por defecto del código: quita la # para cambiarlo.
+# · Claves con ñ o tilde, entre comillas: ["otoño"], "radio_al_año". Una sin comillas rompe el archivo entero.
+# · Los cumpleaños y aniversarios van aparte, en fechas.toml (o con outer-fecha).
+
+# ═══════════════════════════ General ═══════════════════════════
+
+[general]
+fuente = "Noto Serif Display Medium Italic"   # la familia de los textos de los avisos, más legible
+max_cada_min = 20       # como mucho, un aviso cada tantos minutos (de cualquier tipo)
+discreto = false        # true = animaciones sin texto (también: outer-discreto, y solo al compartir pantalla)
+
+# Dónde está la escena (el Sol, la Luna, los planetas y la Vía Láctea reales de este sitio)
+[lugar]
+nombre = "Jaén"
+lat = 37.7796
+lon = -3.7849
+alt = 574
+
+# Contemplación: lo que pasa cuando te paras a mirar (hypridle avisa tras un rato sin tocar nada)
+[contemplacion]
+# sonido = false            # fuego y una melodía al contemplar, y el trueno (el menú lo tiene encendido)
+# sonido_ambiente = true    # lluvia, viento, grillos y búho según el tiempo real (necesita «sonido»)
+# volumen = 0.12
+
+# ═══════════════════════════ El mundo real ═══════════════════════════
+
+# Sol, Luna y planetas de [lugar] con Skyfield + de421, sin red (caché en cache/astro.npz y cache/astro.json)
+[mundo]
+dia_noche = true        # de día, crepúsculo azul (las estrellas, más débiles); al amanecer y atardecer, resplandor
+dia = 0.55              # fuerza del crepúsculo azul de día
+crepusculo = 0.5        # fuerza del resplandor del amanecer y el atardecer
+luna = true             # la Luna real: fase, posición y luz (superluna y eclipses incluidos)
+radio_luna = 12.0
+astronomia = true       # conjunciones de planetas, eclipses de Sol
+estaciones = true       # hojas en otoño, nieve en invierno, flores en primavera, luciérnagas en verano
+hojas_por_min = 9
+nieve = 1.0
+flores = 60
+musica = true           # si suena algo (playerctl), los instrumentos brillan
+ritmo = true            # siguiendo el ritmo (energía del audio a 8 kHz, solo en memoria); false = pulso lento
+bateria = true          # con batería baja, la hoguera se va apagando; al enchufar, revive
+bateria_baja = 20
+# sol = true                    # el disco del Sol
+# planetas = true               # Venus, Marte, Júpiter y Saturno en su sitio
+# via_lactea = true             # en su sitio real, de noche
+# nubes_reales = true           # las nubes del tiempo de verdad, por capas
+# halo = true                   # halo de 22° con cirros, alrededor del Sol o de la Luna
+# arcoiris = true               # tras la lluvia, con el Sol bajo
+# rayos_crepusculares = true    # al amanecer y al atardecer con nubes
+# arboles_vivos = true          # árboles y hamaca que se mecen con el viento real
+# humo_vivo = true              # el humo de la hoguera se va con el viento
+# turbidez = 3.0                # bruma del aire: más = cielo de día más blanquecino
+# brillo_maximo_dia = 0.36      # luminancia del cénit con el Sol alto en verano
+# saturacion_dia = 0.90         # color del cielo de día (1 = el del modelo físico)
+
+# El tiempo de Jaén (Open-Meteo: una petición cada «cada_min»; sin red, sigue con lo último y, a las 6 h, despejado)
+[tiempo]
+# activo = false        # el menú lo tiene encendido (Tiempo… → tiempo real)
+# cada_min = 30
+# nieve_bajo = 10       # °C: por debajo, la precipitación cae como nieve
+# niebla = true         # niebla y calima según la visibilidad
+# escarcha = true       # con ≤ 1,5 °C, de noche y por la mañana
+# calor = 32            # °C: a partir de aquí, calima de calor
+# rayos = true          # relámpagos con tormenta
+# trueno = true         # y su trueno (con el sonido encendido)
+
+# ═══════════════════════════ El fondo me cuida ═══════════════════════════
+
+[cuidado]
+activa = true
+madrugada = "02:00"     # desde esta hora, quien está en la hamaca se duerme, el fuego baja y cruza algún búho
+hasta = "07:00"
+fuego_madrugada = true
+buho_cada_min = 25
+pausa_tras_min = 90     # tras tantos minutos seguidos usando el ordenador, el tronco vacío se ilumina
+pausa_min = 5           # una pausa de al menos tantos minutos pone el contador a cero
+
+# Guiños al juego, en original
+[guinos]
+cuantico = true                 # una roca sobre la loma que solo cambia de sitio cuando nadie la ve
+cuantico_zona = [0.42, 0.97]    # tramo de la loma donde puede aparecer (fracción del ancho)
+senal = true                    # una luz diminuta en el horizonte que parpadea en morse
+senal_texto = "Párate a mirar"
+senal_unidad_s = 0.32           # duración de un punto
+senal_x = 0.935
+senal_brillo = 0.35
+aniversarios = true             # los días de tipo «aniversario» de fechas.toml, una celebración al pararte a mirar
+
+# ═══════════════════════════ Panel Maestro (solo lectura) ═══════════════════════════
+
+# Qué es cada cosa del panel: de dónde sale y palabras clave (palabras enteras, sin importar tildes ni mayúsculas).
+# antelacion_dias: desde cuántos días antes avisa · cada_horas: cada cuánto puede repetirse el mismo (el día D, la mitad)
+# animacion: fuegos | dirigible | "" (nada)
+[tipos.examen]
+animacion = "fuegos"            # cohetes desde el campamento que escriben el texto con chispas
+de_panel = ["events.kind=examen", "inbox.uni_tipo=examen"]
+palabras = ["examen", "parcial", "final"]
+antelacion_dias = 7
+cada_horas = 3
+obligacion = true               # solo mientras usas el ordenador, nunca en la contemplación
+
+[tipos.entrega]
+animacion = "dirigible"         # un dirigible que arrastra una pancarta con el texto
+de_panel = ["inbox.uni_tipo=entrega", "events.kind=entrega"]
+palabras = ["entrega", "práctica", "ejercicios"]
+antelacion_dias = 3
+cada_horas = 3
+obligacion = true
+
+[tipos.evento]
+animacion = ""                  # eventos del calendario (sesiones, quedadas…): apagado para no saturar; pon "dirigible" o "fuegos"
+de_panel = ["events.kind=evento"]
+palabras = []
+antelacion_dias = 2
+cada_horas = 4
+obligacion = true
+
+[tipos.proyecto]
+animacion = "dirigible"
+de_panel = ["proyectos.fecha_fin"]
+palabras = []
+antelacion_dias = 3
+cada_horas = 6
+obligacion = true
+
+[tipos.tarea]
+animacion = ""                  # vacío = sin animación (para no saturar)
+de_panel = ["inbox.due_date"]
+palabras = []
+antelacion_dias = 1
+cada_horas = 6
+obligacion = true
+
+[tipos."cumpleaños"]
+animacion = "farolillos"        # el día entero, farolillos encendidos junto a la hoguera (y aurora al contemplar)
+antes = "fugaz_nombre"          # unos días antes, una estrella fugaz que deja escrito el nombre
+antelacion_dias = 5
+cada_horas = 8
+obligacion = false              # positiva: también en la contemplación
+
+# Celebraciones al completar una tarea. peso: probabilidad relativa dentro de su rareza; activa: si puede salir.
+[celebraciones]
+rarezas = { comun = 0.62, poco_comun = 0.25, rara = 0.12, legendaria = 0.01 }
+importantes_rara = 2.5          # entregas y exámenes: las raras, 2,5 veces más probables
+avivar_min = 3                  # después, la hoguera crece y chisporrotea unos minutos
+textos = ["¡Hecho!", "Una menos", "Bien hecho", "Listo"]
+textos_entrega = ["Entregada: {asignatura}", "¡{asignatura}, fuera!"]
+con_texto = 0.6                 # probabilidad de que salga un texto breve
+texto_varias = "¡{n} de golpe!"   # cuando completas varias seguidas (se juntan en una celebración mayor)
+agrupar_s = 5                   # se juntan las que completas con menos de estos segundos entre una y otra
+
+[celebraciones.catalogo]
+tic_fuegos = { rareza = "comun", peso = 1.0, activa = true }
+tic_luciernagas = { rareza = "comun", peso = 1.0, activa = true }
+rafaga = { rareza = "comun", peso = 1.0, activa = true }
+constelaciones = { rareza = "poco_comun", peso = 1.0, activa = true }
+pirueta = { rareza = "poco_comun", peso = 1.0, activa = true }
+brindis = { rareza = "poco_comun", peso = 1.0, activa = true }
+aurora_verde = { rareza = "rara", peso = 1.0, activa = true }
+cohete_tic = { rareza = "rara", peso = 1.0, activa = true }
+legendaria = { rareza = "legendaria", peso = 1.0, activa = true }
+
+# Nubes del registro de rendimiento: si a partir de «desde» no has escrito en Panel Maestro el registro del día
+# anterior, se van formando nubes sobre la estrella y la espiral (máximo hacia «plena»). Al escribirlo, un viento
+# las despeja y sale una celebración pequeña. SOLO cuenta si el registro existe, nunca lo que pongas en él.
+[nubes]
+activa = true           # false = sin nubes
+desde = "10:00"
+plena = "19:00"         # a esta hora, la cobertura máxima
+maximo = 0.7            # opacidad máxima de una nube espesa (la estrella siempre se intuye)
+celebrar = true         # al despejarse, una celebración común
+
+# Constelación del conocimiento: cada nota de Panel Maestro es una estrella (agrupadas por categoría raíz); sus enlaces,
+# líneas finísimas. Brillo dentro de lo oculto. Una nota nueva se enciende con un destello.
+[conocimiento]
+activa = true
+centro = [0.6, 0.6]     # en fracción de la pantalla
+radio = [270, 150]      # px (a 1080 de alto)
+dispersion = 34         # px: lo separadas que quedan las notas de un mismo grupo
+brillo = 0.08
+lineas = 0.018
+excluir = ["Plantillas"]
+
+# Racha de flashcards: una piedra luminosa en el suelo del campamento por cada día que repasas. Las de la racha
+# actual respiran; si la rompes, deja de crecer (no se apaga nada).
+[racha]
+activa = true
+desde = -60             # px desde la hoguera (izquierda) …
+hasta = 380             # … hasta aquí (derecha)
+color = [0.4, 0.95, 0.85]
+maximo = 365
+
+# ═══════════════════════════ Lo que no tiene vuelta atrás ═══════════════════════════
+
+# Agujero negro lejano: crece muy despacio con el tiempo real y nunca encoge (estado en irreversible.json).
+# θE = radio de Einstein en px: al instalarlo, al año y el máximo al que se acerca con los años.
+[agujero_negro]
+activa = true
+posicion = [0.245, 0.085]
+radio_inicial = 2.5
+"radio_al_año" = 12.0
+radio_maximo = 26.0
+inclinacion = 78        # grados: el disco, casi de canto
+brillo_disco = 0.16
+
+# ═══════════════════════════ Temporada ═══════════════════════════
+
+# Decoración de temporada del campamento. Fechas «DD-MM»; «desde» y «hasta», las dos incluidas (pueden cruzar el año).
+# activa = false para quitar una (o en el menú: Temporada…). Las estaciones (primavera, verano, otoño) empiezan con el
+# equinoccio o el solsticio real.  Probar una sin esperar: outer-evento --temporada navidad  ·  volver: … --temporada real
+
+[temporada.navidad]  # guirnalda de luces entre los árboles de la hamaca, luces en el árbol grande y una estrella en su copa
+activa = true
+desde = "01-12"
+hasta = "06-01"
+
+[temporada.nochevieja]  # la guirnalda, dorada y plateada, parpadea más deprisa
+activa = true
+dia = "31-12"
+
+[temporada.reyes]  # tres zapatos junto a la hoguera la víspera (los regalos del día 6, en las animaciones de temporada)
+activa = true
+desde = "05-01"
+hasta = "06-01"
+
+[temporada.primavera]  # flores en los árboles de la hamaca
+activa = true
+
+[temporada.verano]  # luciérnagas de más (ya estaban)
+activa = true
+
+[temporada.san_juan]  # la noche del 23 de junio la hoguera arde alta toda la noche
+activa = true
+dia = "23-06"
+desde_hora = "21:30"
+hasta_hora = "03:30"
+
+[temporada."otoño"]  # hojas que caen y que se van juntando al pie de los árboles
+activa = true
+
+[temporada.halloween]  # calabazas con cara junto a la hoguera y una telaraña en el árbol de la hamaca
+activa = true
+desde = "25-10"
+hasta = "01-11"
+
+[temporada.eventos]  # las animaciones de temporada (murciélagos, cigüeñas, Papá Noel, camellos…)
+activos = true
+espera_min = 25  # como mucho una cada tanto (minutos); nunca a la vez que otro evento grande
+cada_min = 45  # de media, una cada tanto (minutos) mientras haya alguna que pueda salir
+
+# Cartel de entrenamiento. Para un día libre usa { nombre = "Descanso", icono = "descanso" }.
+[rutina]
+activa = true
+ubicacion = "telescopio"
+cambio = "04:00"
+
+[rutina.dias]
+lunes = { nombre = "Pecho", icono = "pecho" }
+martes = { nombre = "Espalda", icono = "espalda" }
+"miércoles" = { nombre = "Pierna", icono = "pierna" }
+jueves = { nombre = "Pecho", icono = "pecho" }
+viernes = { nombre = "Espalda", icono = "espalda" }
+"sábado" = { nombre = "Abdomen", icono = "abdomen" }
+domingo = { nombre = "Cardio", icono = "cardio" }
+
+[letras]
+ubicacion = "alto"
+fuente = "Adwaita Sans Bold"
+activa = false
+
+# ═══════════════════════════ Variables de entorno (avanzado) ═══════════════════════════
+# No van aquí, sino en el servicio o al lanzar a mano; se apuntan para que estén en un solo sitio:
+#   MODO=animado|fijo|auto     rotar.sh y la capa (por defecto auto: fijo con batería). Mejor: menú → Modo.
+#   FUNDIDO=9  CURVA=.45,0,.55,1   fundido de awww en modo fijo (s, curva bezier).
+#   ANTICIPO=20                s mínimos con los que se precarga la supernova sin caché.
+#   OUTER_FRAMES=<carpeta>     usar otros fotogramas (para probar unos nuevos sin tocar los que se ven).
+#   OUTER_VIVOS=0              árboles y hamaca dentro de los fotogramas en vez de en la capa (generate.py).

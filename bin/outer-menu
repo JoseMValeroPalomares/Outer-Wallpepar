@@ -1,0 +1,1133 @@
+#!/usr/bin/env python3
+"""El menú del fondo: abre el panel (outer-mando, src/mando.py; L1) y, si no puede o con --rofi, este de rofi, que además pone las
+listas, los interruptores y las órdenes de los dos.
+
+Menú de rofi del fondo «Párate a mirar» (K4: cada cosa en un solo sitio). Escena: hora, fecha, clima y campamento; se
+queda hasta «Volver a lo real». Eventos: pasan una vez y se van. Versiones, Fechas, Interruptores (con temporada y calidad
+gráfica) y Estado. Las listas de eventos y fechas, en src/menu_arbol.py. Lo abre el selector de fondos (SUPER+U → «Ajustes de Párate a mirar») o, a mano, `outer-menu`. Solo llama a
+los comandos de siempre (outer-fondo, outer-disposicion, outer-fecha, outer-discreto, outer-evento, outer-version) y abre al
+momento: lee datos precalculados (menu_datos.py los rehace aparte; la capa en vivo escribe estado.json).
+
+  outer-menu              el panel
+  outer-menu --rofi       el menú de rofi
+  outer-menu --volcar     imprime cada sección (filas y acciones) sin abrir rofi
+  outer-menu --comprobar  comprueba que cada acción llama a algo que existe (outer-evento, con un estado temporal) y
+                          que cada icono está en una fuente instalada
+
+Atajos en el menú principal: Alt+1 escena · Alt+2 eventos · Alt+3 versiones · Alt+4 fechas · Alt+5 interruptores ·
+Alt+6 estado · Alt+7 volumen · Alt+0 volver a lo real.
+Esc siempre vuelve atrás (en el principal, cierra)."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from pathlib import Path
+
+AQUI = Path(__file__).resolve().parent  # bin/: los comandos del fondo
+RAIZ = AQUI.parent
+AJUSTES, FECHAS = RAIZ / "config" / "ajustes.toml", RAIZ / "config" / "fechas.toml"
+ESTADO = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "outer-wallpaper"
+MENU = ESTADO / "menu"
+TEMA = RAIZ / "rofi" / "outer-menu.rasi"
+TEMA_MINI = RAIZ / "rofi" / "outer-miniaturas.rasi"
+# iconos de Material Design en la Nerd Font (como tus menús); --comprobar mira que estén en una fuente instalada
+SI, NO = "\U000F012C", "\U000F0156"  # ✓ ✗
+ICONO = dict(versiones="\U000F0567", evento="\U000F0E2A", escena="\U000F0150", real="\U000F0450",
+             fechas="\U000F00ED", interruptores="\U000F0A25", estado="\U000F02FC", quitar="\U000F0156",
+             volumen="\U000F057E",
+             poner="\U000F040A", añadir="\U000F0EE6", borrar="\U000F01B4")
+sys.path.insert(0, str(RAIZ / "src"))
+import rutina  # noqa: E402
+import menu_arbol as arbol  # noqa: E402  (K4: los eventos, las fechas y las temporadas)
+import manual  # noqa: E402  (hora y clima manuales: sin numpy al leer, para abrir al instante)
+
+VOLCAR = None  # --volcar: [(título, mensaje, filas)] en vez de abrir rofi
+
+
+# ─────────────────────────── utilidades ───────────────────────────
+
+
+def rofi(lineas, mensaje=None, tema=TEMA, sel=0, activos=(), iconos=None, libre=False, marcador=None, atajos=False, alto=None):
+    """→ (índice, texto); (None, None) con Esc; ("atajo", n) con Alt+n (si atajos; 0, con Alt+0). libre: se puede escribir."""
+    if VOLCAR is not None:
+        VOLCAR.append((marcador or "", mensaje or "", list(lineas)))
+        return None, None
+    while sel < len(lineas) - 1 and lineas[sel].startswith("<b>──"):  # (no empezar en un título)
+        sel += 1
+    args = ["rofi", "-dmenu", "-i", "-markup-rows", "-format", "i:s", "-config", str(tema), "-selected-row", str(sel)]
+    if not libre:
+        args.append("-no-custom")
+    if mensaje:
+        args += ["-mesg", mensaje]
+    if activos:
+        args += ["-a", ",".join(map(str, activos))]
+    if marcador:
+        args += ["-theme-str", f'entry {{ placeholder: "{marcador}"; }}']
+    if alto:  # (la cuadrícula, sin filas vacías)
+        args += ["-theme-str", f"listview {{ lines: {alto}; }}", "-scroll-method", "1"]  # (por filas, no por páginas)
+    if not atajos:  # (en el principal no hay adónde volver) el botón, como en tus menús: themes/Panel.rasi; Esc también vuelve
+        args += ["-kb-custom-19", "Alt+Left",
+                 "-theme-str", 'inputbar { children: [ "button-atras", "textbox-prompt-colon", "entry" ]; }']
+    if atajos:
+        for n in (1, 2, 3, 4, 5, 6, 7, 10):  # (Alt+0 es el 10 de rofi: en otro número choca con el suyo y no abre)
+            args += [f"-kb-custom-{n}", f"Alt+{n % 10}"]
+    entrada = []
+    for i, l in enumerate(lineas):
+        entrada.append(f"{l}\0icon\x1f{iconos[i]}" if iconos and iconos[i] else l)
+    try:
+        r = subprocess.run(args, input="\n".join(entrada), capture_output=True, text=True, timeout=600)
+    except (OSError, subprocess.TimeoutExpired):
+        return None, None
+    if atajos and (10 <= r.returncode <= 16 or r.returncode == 19):
+        return "atajo", (r.returncode - 9) % 10
+    if r.returncode != 0 or not r.stdout.strip():
+        return None, None
+    i, _, s = r.stdout.rstrip("\n").partition(":")
+    return (int(i) if i.lstrip("-").isdigit() and int(i) >= 0 else -1), s
+
+
+def cuadricula(filas, mensaje, sel=0):
+    """Una cuadrícula de casillas (nombre, qué es, miniatura o None) → índice o None. Mientras falte alguna miniatura (se
+    hacen aparte, en segundo plano), en lista: el menú nunca espera."""
+    minis = [f[2] for f in filas]
+    if all(minis):
+        i, _ = rofi([escapar(f[0]) for f in filas], tema=TEMA_MINI, sel=sel, iconos=minis, marcador=mensaje,
+                    alto=min(3, -(-len(filas) // 4)))
+    else:
+        i, _ = rofi(["   " + escapar(f[0]) + gris(f[1]) for f in filas], mensaje + " · (las miniaturas se están haciendo)", sel=sel,
+                    marcador="Buscar")
+    return i if i is not None and i >= 0 else None
+
+
+def preguntar(marcador, mensaje=None, opciones=()):
+    """Un campo para escribir (o elegir de opciones). → texto o None."""
+    i, s = rofi(list(opciones), mensaje, libre=True, marcador=marcador)
+    if i is None:
+        return None
+    return s.strip() or None
+
+
+def escapar(s):
+    return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def gris(s):
+    """Lo secundario de una fila: más pequeño y apagado (el color lo pone tu tema)."""
+    return f' <span size="small" alpha="58%">{escapar(s)}</span>' if s else ""
+
+
+def cabecera(s):
+    return f"<b>── {escapar(s)} ──</b>"
+
+
+def cmd(*args, esperar=True):
+    """Llama a uno de los comandos del fondo. → su salida."""
+    if VOLCAR is not None:
+        return ""
+    try:
+        if not esperar:
+            subprocess.Popen([str(AQUI / args[0]), *args[1:]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return ""
+        r = subprocess.run([str(AQUI / args[0]), *args[1:]], capture_output=True, text=True, timeout=60)
+        return (r.stdout + r.stderr).strip()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"no se pudo: {e}"
+
+
+def avisar(texto):
+    if VOLCAR is None and texto:
+        subprocess.run(["notify-send", "-e", "-u", "low", "Párate a mirar", texto], capture_output=True)
+
+
+def leer(ruta, defecto=""):
+    try:
+        return Path(ruta).read_text().strip()
+    except OSError:
+        return defecto
+
+
+def leer_json(ruta, defecto):
+    try:
+        return json.loads(leer(ruta, ""))
+    except ValueError:
+        return defecto
+
+
+def config():
+    """ajustes.toml + ajustes.json (sin importar el motor: el menú tiene que abrir en un instante)."""
+    try:
+        with open(AJUSTES, "rb") as f:
+            base = tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError):
+        base = {}
+    for sec, vals in leer_json(ESTADO / "ajustes.json", {}).items():
+        if isinstance(vals, dict):
+            base.setdefault(sec, {}).update(vals)
+    return base
+
+
+def valor(c, clave, defecto):
+    sec, k = clave.split(".", 1)
+    return c.get(sec, {}).get(k, defecto)
+
+
+def ajuste(clave, v):
+    if VOLCAR is not None:
+        return
+    subprocess.run([sys.executable, str(RAIZ / "src" / "menu_datos.py"), "--ajuste", clave, "true" if v is True else
+                    "false" if v is False else str(v)])
+
+
+def refrescar_datos():
+    """Si la agenda o las miniaturas son más viejas que lo que usan, se rehacen aparte (para la próxima vez)."""
+    agenda = MENU / "agenda.json"
+    try:
+        edad = agenda.stat().st_mtime
+    except OSError:
+        edad = 0
+    fuentes = [FECHAS, RAIZ / "cache" / "astro.json", RAIZ / "cache" / "frames" / "ciclo.json", AJUSTES]
+    viejo = time.time() - edad > 3600 or any(f.exists() and f.stat().st_mtime > edad for f in fuentes)
+    if viejo and VOLCAR is None:
+        subprocess.Popen(["nice", "-n", "19", sys.executable, str(RAIZ / "src" / "menu_datos.py"), "--cache"],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return not agenda.exists()
+
+
+# ─────────────────────────── lo que se ve ahora ───────────────────────────
+
+
+def ahora():
+    fondo = cmd("outer-fondo", "estado") if VOLCAR is None else "activo"
+    solo = leer(ESTADO / "solo")
+    pref = leer(ESTADO / "disposicion", "uno")
+    disp = f"solo en {solo}" if solo else ("panorámica" if pref == "panoramica" else "igual en los dos")
+    modo = "estático" if leer(ESTADO / "modo") == "fijo" else ("discreto" if (ESTADO / "discreto").exists() else "normal")
+    tiempo = "día y noche real" if config().get("mundo", {}).get("dia_noche", True) else "siempre de noche"
+    version = leer(ESTADO / "version", "contemplativa")
+    return dict(fondo=fondo, disp=disp, modo=modo, tiempo=tiempo, version=version, solo=solo, pref=pref)
+
+
+CIELO_WMO = {0: "despejado", 1: "casi despejado", 2: "nubes y claros", 3: "cubierto", 45: "niebla", 48: "niebla con escarcha",
+             51: "llovizna", 53: "llovizna", 55: "llovizna", 56: "llovizna helada", 57: "llovizna helada", 61: "lluvia débil",
+             63: "lluvia", 65: "lluvia fuerte", 66: "lluvia helada", 67: "lluvia helada", 71: "nieve débil", 73: "nieve",
+             75: "nieve fuerte", 77: "granos de nieve", 80: "chubascos", 81: "chubascos", 82: "chubascos fuertes",
+             85: "chubascos de nieve", 86: "chubascos de nieve", 95: "tormenta", 96: "tormenta con granizo", 99: "tormenta con granizo"}
+
+
+def tiempo_ahora():
+    """(texto, es_prueba): el tiempo que ve el fondo (tiempo.json, o el de prueba)."""
+    prueba = leer(ESTADO / "prueba_tiempo")
+    if prueba:
+        return f"de prueba: {prueba}", True
+    m = manual.leer_tiempo()
+    if m:
+        return f"manual: {manual.texto_tiempo(m).lower()}", True
+    d = leer_json(ESTADO / "tiempo.json", {})
+    d = d.get("datos", d) if isinstance(d, dict) else {}
+    if not d or "temp" not in d:
+        return "sin datos (¿tiempo real apagado?)", False
+    partes = [f"{d['temp']:.0f} °C".replace(".", ","), CIELO_WMO.get(int(d.get("codigo", 0)), "")]
+    partes.append(f"nubes {d.get('total', 0) * 100:.0f} %")
+    v = f"viento {d.get('viento_kmh', 0):.0f} km/h"
+    if d.get("rachas_kmh", 0) > d.get("viento_kmh", 0) + 10:
+        v += f" (rachas {d['rachas_kmh']:.0f})"
+    partes.append(v)
+    if d.get("lluvia", 0) > 0 or d.get("precipitacion", 0) > 0:
+        partes.append(f"{max(d.get('lluvia', 0), d.get('precipitacion', 0)):.1f} mm/h".replace(".", ","))
+    if d.get("hora"):
+        partes.append(f"a las {d['hora'][-5:]}")
+    return " · ".join(p for p in partes if p), False
+
+
+PRUEBAS = {"prueba_hora": "hora", "prueba_estacion": "estación", "prueba_bateria": "batería",
+           "prueba_tiempo": "tiempo", "prueba_temporada": "temporada", "prueba_fecha": "fecha", "prueba_uso": "uso",
+           "prueba_agujero": "agujero negro", "prueba_arcoiris": "arco iris"}
+
+
+def pruebas_activas():
+    out = []
+    for f, n in PRUEBAS.items():
+        if (ESTADO / f).exists():
+            if f == "prueba_arcoiris":
+                try:
+                    if float(leer(ESTADO / f, "0")) < time.time():
+                        continue
+                except ValueError:
+                    continue
+            out.append(n)
+    return out
+
+
+def resumen():
+    a = ahora()
+    if a["fondo"] != "activo":
+        return f"<b>Párate a mirar</b>: {escapar(a['fondo'])}"
+    e = leer_json(ESTADO / "estado.json", {})
+    fresco = e and time.time() - e.get("t", 0) < 120
+    lin1 = f"<b>{escapar(a['disp'])}</b> · {a['tiempo']} · {a['modo']} · {a['version']}"
+    tt, _ = tiempo_ahora()
+    lin2 = ("Clima " if tt.startswith(("de prueba", "manual")) else "Jaén: ") + escapar(tt)
+    man = manual.resumen()
+    lineas = [lin1, lin2] + ([f'<span foreground="#f2b25c"><b>A TU GUSTO</b> · {escapar(man)}</span>'] if man else [])
+    extras = []
+    if fresco and e.get("temporada"):
+        extras.append("temporada: " + ", ".join(e["temporada"]))
+    if fresco and e.get("arboles_moviendo"):
+        extras.append("los árboles se mecen")
+    if fresco and e.get("sonido_ambiente"):
+        extras.append("suena el ambiente")
+    if fresco and e.get("telescopio"):
+        extras.append(f"el telescopio mira {escapar(e['telescopio'])}")
+    if not fresco:
+        extras.append("capa en pausa (pantalla completa, bloqueo o apagada)")
+    pr = pruebas_activas()
+    if pr:
+        extras.append("<b>de prueba</b>: " + ", ".join(pr))
+    return "\n".join(lineas + ([" · ".join(extras)] if extras else []) +
+                     ['<span size="small" alpha="58%">Alt+1 escena · Alt+2 eventos · Alt+3 versiones · Alt+4 fechas · '
+                      'Alt+5 interruptores · Alt+6 estado · Alt+7 volumen' + (" · Alt+0 volver a lo real" if cambiado() else "") + '</span>'])
+
+
+def cambiado():
+    """Lo que no es lo de verdad («19:42 · nieve · batería»), o None."""
+    return " · ".join([x for x in (manual.resumen(), ", ".join(pruebas_activas())) if x]) or None
+
+
+# ─────────────────────────── secciones ───────────────────────────
+
+
+def versiones():
+    sel = 0
+    while True:
+        a = ahora()
+        filas = [("disp_pano", "panorámica", lambda: cmd("outer-disposicion", "panoramica"), a["disp"] == "panorámica"),
+                 ("disp_uno", "igual en los dos", lambda: cmd("outer-disposicion", "uno"), a["disp"] == "igual en los dos"),
+                 ("disp_solo_eDP-1", "solo eDP-1", lambda: cmd("outer-disposicion", "solo", "eDP-1"), a["solo"] == "eDP-1"),
+                 ("disp_solo_HDMI-A-1", "solo HDMI-A-1", lambda: cmd("outer-disposicion", "solo", "HDMI-A-1"), a["solo"] == "HDMI-A-1"),
+                 ("disp_calibrar", "calibrar la panorámica…", calibrar, False),
+                 ("tiempo_noche", "siempre de noche", lambda: ajuste("mundo.dia_noche", False), a["tiempo"] == "siempre de noche"),
+                 ("tiempo_real", "día y noche real", lambda: ajuste("mundo.dia_noche", True), a["tiempo"] == "día y noche real"),
+                 ("modo_normal", "modo normal", lambda: modo("normal"), a["modo"] == "normal"),
+                 ("modo_discreto", "modo discreto sin texto", lambda: modo("discreto"), a["modo"] == "discreto"),
+                 ("modo_estatico", "modo estático sin animación", lambda: modo("estatico"), a["modo"] == "estático"),
+                 ("ver_contemplativa", "contemplativa", lambda: cmd("outer-version", "contemplativa"), a["version"] == "contemplativa"),
+                 ("ver_normal", "siempre igual", lambda: cmd("outer-version", "normal"), a["version"] == "normal"),
+                 ("volver", "volver", None, False)]
+        if not (MENU / "disp_calibrar.jpg").exists() and VOLCAR is None:  # (la de la calibración, sin escena: al momento)
+            subprocess.run([str(AQUI / "outer-calibrar"), "--miniatura", str(MENU / "disp_calibrar.jpg")], timeout=30)
+        iconos = []  # lo puesto, con su insignia ✓ (una copia de la miniatura): sin bordes que parezcan la selección
+        for nombre, _, _, puesto in filas:
+            f = MENU / f"{nombre}{'_on' if puesto else ''}.jpg"
+            iconos.append(str(f) if f.exists() else str(MENU / f"{nombre}.jpg"))
+        i, _ = rofi([f[1] for f in filas], tema=TEMA_MINI, sel=sel, iconos=iconos, marcador="Versiones")
+        if i is None or i < 0 or filas[i][2] is None:
+            return
+        filas[i][2]()
+        sel = i
+
+
+def calibrar():
+    """outer-calibrar (fase F): a pantalla completa hasta Intro o Esc; luego, vuelta al menú con la miniatura al día."""
+    if VOLCAR is not None:
+        return
+    subprocess.run([str(AQUI / "outer-calibrar")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run([str(AQUI / "outer-calibrar"), "--miniatura", str(MENU / "disp_calibrar.jpg")], timeout=30)
+
+
+def modo(m):
+    if VOLCAR is not None:
+        return
+    if m == "estatico":
+        (ESTADO / "modo").write_text("fijo")
+    else:
+        (ESTADO / "modo").unlink(missing_ok=True)
+    cmd("outer-discreto", "on" if m == "discreto" else "off")
+    # rotar.sh relee el modo en cada paso; que lo aplique ya
+    subprocess.run(["systemctl", "--user", "kill", "--kill-whom=main", "-s", "USR1", "outer-wallpaper"], capture_output=True)
+
+
+# ─────────────────────────── escena ───────────────────────────
+# Una sola regla (K4): lo que se pone aquí se queda, también al reiniciar, hasta «Volver a lo real».
+
+MINI_MANUAL = MENU / "manual"  # miniaturas (menu_datos.py): <disp>_hora_<momento>.jpg, <disp>_clima_<clima>.jpg… (+ _on)
+MINI_EVENTOS = MENU / "eventos"  # <acción>.jpg
+REAL = [("--hora", "real"), ("--estacion", "real"), ("--bateria", "real"), ("--uso", "real"),
+        ("--agujero-edad", "real"), ("--estrella-del-anyo", "real"), ("--fecha", "hoy"), ("--tiempo", "real"),
+        ("--arcoiris", "no"), ("--temporada", "real")]
+
+
+def mini_manual(tipo, clave, puesto):
+    """La miniatura de la disposición que se ve (la panorámica o la de un monitor); None mientras no esté hecha."""
+    disp = "pano" if leer(ESTADO / "disposicion", "uno") == "panoramica" and not leer(ESTADO / "solo") else "uno"
+    for d in (disp, "uno"):
+        f = MINI_MANUAL / f"{d}_{tipo}_{clave}{'_on' if puesto else ''}.jpg"
+        if f.exists():
+            return str(f)
+    return None
+
+
+def quitar_pruebas(*nombres):
+    """Las pruebas sueltas de la terminal van por encima de lo del menú: al elegir aquí, fuera."""
+    if VOLCAR is None:
+        for n in nombres:
+            (ESTADO / f"prueba_{n}").unlink(missing_ok=True)
+
+
+def prueba_fija(nombre, *args):
+    """Una prueba de outer-evento que no caduca a las 3 h (cielo_vivo.caducar_pruebas mira la marca)."""
+    out = cmd("outer-evento", *args)
+    if VOLCAR is None and (ESTADO / f"prueba_{nombre}").exists():
+        (ESTADO / "fijas").mkdir(exist_ok=True)
+        (ESTADO / "fijas" / f"prueba_{nombre}").touch()
+    return (out.splitlines() or [""])[-1].split(" Luego:")[0].split(" Para volver:")[0]
+
+
+def volver_a_lo_real():
+    if VOLCAR is not None:
+        return
+    manual.quitar("ambos")
+    for args in REAL:
+        cmd("outer-evento", *args)
+    for f in (ESTADO / "fijas").glob("*"):
+        f.unlink(missing_ok=True)
+    avisar("Todo vuelve a ser lo de verdad")
+
+
+def rutina_actual(cfg):
+    """El calendario sigue la fecha y la hora de la escena, también en modo manual."""
+    t = time.time()
+    h = manual.leer_hora()
+    if (ESTADO / "prueba_hora").exists():
+        e = leer_json(ESTADO / "estado.json", {})
+        if t - e.get("t", 0) < 120 and e.get("hora_astro"):
+            t = e["hora_astro"] + (t - e["t"])
+    elif h:
+        t = manual.hora_astro(t, h)
+    return rutina.actual(t, cfg)
+
+
+def vista_rutina():
+    """Una semana completa, con el día activo seleccionado. No cambia la fecha."""
+    import datetime as dt
+    import cartel
+    cfg = config().get("rutina", {})
+    hoy = rutina_actual(cfg).fecha
+    lunes = hoy - dt.timedelta(days=hoy.weekday())
+    filas = []
+    with tempfile.TemporaryDirectory() as carpeta:
+        for i in range(7):
+            dato = rutina.entrada(lunes + dt.timedelta(days=i), cfg)
+            imagen = Path(carpeta) / f"{i}.png"
+            cartel.miniatura(dato, imagen)
+            filas.append((f"{dato.dia} {dato.fecha.day}", "", str(imagen)))
+        cuadricula(filas, "Rutina semanal · vista previa · Esc para volver", hoy.weekday())
+
+
+def autorizar_letra():
+    import letras
+    cfg = config()
+    if VOLCAR is not None or not cfg.get("letras", {}).get("activa", False) or cfg.get("general", {}).get("discreto"):
+        return
+    pista, encontrada = letras.estado_menu()
+    if not pista or encontrada:
+        return
+    datos = [escapar(f"{campo} = {valor}") for campo, valor in pista.campos().items()]
+    i, _ = rofi(["Cancelar", *datos, "OK · enviar una vez a LRCLIB"],
+                "GET https://lrclib.net/api/get · duración en segundos · sin sesión de Spotify",
+                marcador="Autorizar solo esta canción")
+    if i == len(datos)+1:
+        letras.autorizar(pista)
+
+
+def escena():
+    sel = 0
+    while True:
+        h, ti = manual.leer_hora(), manual.leer_tiempo()
+        solo_fecha = bool(h) and bool(h.get("solo_fecha"))
+        corre = not h or h.get("modo") == "corre"
+        pr = pruebas_activas()
+        nombre_fecha = next((n for _, n, f in arbol.fechas() if f == (h or {}).get("fecha")), (h or {}).get("fecha"))
+        filas = [("   Hora…" + gris(manual.texto_rapido(h) if h and not solo_fecha else "la real"), elegir_momento),
+                 (f"{SI if corre else NO}   El reloj sigue corriendo" + gris("si no, la hora se queda quieta"), "modo"),
+                 ("   Fecha y temporada…" + gris(nombre_fecha or "hoy"), elegir_fecha),
+                 ("   Clima…" + gris(manual.texto_tiempo(ti).lower() if ti else "el de Jaén"), elegir_clima),
+                 ("   Arco iris" + gris("10 minutos; hace falta el Sol entre 0° y 55°" + (" · puesto" if "arco iris" in pr else "")), "arcoiris"),
+                 (cabecera("Estado del campamento"), None),
+                 ("   Rutina semanal…" + gris("vista previa del calendario"), vista_rutina),
+                 *([] if valor(config(), "letras.automatica", False) else  # (K9 bis) con el interruptor, la busca sola
+                   [("   Autorizar letra de Spotify…" + gris("revisar los cuatro datos de esta canción"), autorizar_letra)]),
+                 ("   Batería…" + gris("la hoguera se apaga o revive" + (" · cambiada" if "batería" in pr else "")), "bateria"),
+                 ("   Probar aviso del registro…" + gris("diario de estrellas o luciérnagas durante 9 s"), "registro"),
+                 ("   Edad del agujero negro…" + gris("sin tocar el de verdad" + (" · cambiada" if "agujero negro" in pr else "")), "edad")]
+        i, _ = rofi([f[0] for f in filas], "Se queda así, también al reiniciar, hasta «Volver a lo real» (en el menú principal) · Esc: volver",
+                    sel=sel, marcador="Escena", activos=[k for k, f in enumerate(filas) if f[0].startswith(SI)])
+        if i is None:
+            return
+        if i < 0 or filas[i][1] is None:
+            continue
+        sel = i
+        a = filas[i][1]
+        if callable(a):
+            a()
+        elif VOLCAR is not None:
+            continue
+        elif a == "modo":
+            if not h:
+                avisar("La hora es la de verdad: elige antes una")
+            else:
+                avisar("Hora: " + manual.texto_hora(manual.poner_hora(modo="congelada" if corre else "corre")))
+        elif a == "arcoiris":
+            avisar(cmd("outer-evento", "--arcoiris", "10").splitlines()[-1])
+        elif a == "bateria":
+            j, _ = rofi(["la de verdad", "al 8 %" + gris("se apaga la hoguera"), "enchufar" + gris("revive")], marcador="Batería")
+            if j is not None and j >= 0:
+                avisar(prueba_fija("bateria", "--bateria", ["real", "8", "enchufar"][j]))
+        elif a == "registro":
+            j, _ = rofi(["Diario de estrellas", "Luciérnagas"], marcador="Probar aviso del registro")
+            if j is not None and j >= 0:
+                avisar(cmd("outer-evento", "--registro", ["diario", "luciernagas"][j]))
+        elif a == "edad":
+            años = preguntar("Años (p. ej. 0,5 · 1 · 3 · 10)", opciones=["real", "1", "3", "10"])
+            if años:
+                avisar(prueba_fija("agujero", "--agujero-edad", años.replace(",", ".")))
+
+
+def elegir_momento():
+    sel = None  # (al abrir, en lo puesto)
+    while True:
+        h = manual.leer_hora() or {}
+        if h.get("solo_fecha"):
+            h = {}
+        puesto = h.get("momento") or ("otra" if h.get("hora") else "real")
+        filas = [("real", "La hora real", "")] + [(k, n, d) for k, n, d, _c in manual.MOMENTOS] + [("otra", "Otra hora…", "HH:MM")]
+        if sel is None:
+            sel = next((j for j, f in enumerate(filas) if f[0] == puesto), 0)
+        i = cuadricula([(n + (" ✓" if k == puesto else ""), d, mini_manual("hora", k, k == puesto)) for k, n, d in filas],
+                       "Hora · Intro: elegir · ✓: lo puesto · Esc: volver", sel)
+        if i is None:
+            return
+        sel = i
+        k = filas[i][0]
+        quitar_pruebas("hora")
+        if k == "otra":
+            escribir_hora()
+        elif k == "real":
+            fecha = (manual.leer_hora() or {}).get("fecha")
+            manual.quitar("hora")
+            if fecha:  # la fecha elegida se queda
+                manual.poner_fecha(fecha)
+            avisar("Hora: la real")
+        else:
+            avisar("Hora: " + manual.texto_hora(manual.poner_hora(momento=k)))
+
+
+def escribir_hora():
+    v = preguntar("Hora (HH:MM)", "La hora del cielo; la fecha y el reloj (quieto o corriendo) se mantienen",
+                  opciones=["07:30", "13:00", "18:00", "21:30", "02:00"])
+    if v is None or VOLCAR is not None:
+        return
+    hm = manual._hhmm(v.replace(".", ":"))
+    if not hm:
+        avisar(f"«{v}» no es una hora (HH:MM)")
+        return
+    avisar("Hora: " + manual.texto_hora(manual.poner_hora(hora="%02d:%02d" % hm)))
+
+
+def elegir_fecha():
+    sel = None  # (al abrir, en lo puesto)
+    while True:
+        actual = (manual.leer_hora() or {}).get("fecha")
+        lista = arbol.fechas()
+        puesto = next((k for k, _n, f in lista if f == actual), "otra" if actual else "hoy")
+        filas = [("hoy", "Hoy", "la fecha de verdad")] + [(k, n, f[3:] + "-" + f[:2]) for k, n, f in lista] + \
+            [("otra", "Otra fecha…", "DD-MM")]
+        if sel is None:
+            sel = next((j for j, f in enumerate(filas) if f[0] == puesto), 0)
+        i = cuadricula([(n + (" ✓" if k == puesto else ""), d, mini_manual("fecha", k, k == puesto)) for k, n, d in filas],
+                       "Fecha y temporada · con el cielo de ese día · ✓: lo puesto · Esc: volver", sel)
+        if i is None:
+            return
+        sel = i
+        k = filas[i][0]
+        if k == "hoy":
+            f = "hoy"
+        elif k == "otra":
+            v = preguntar("Día y mes (DD-MM, p. ej. 21-06)")
+            if v is None or VOLCAR is not None:
+                continue
+            f = manual.fecha_valida("-".join(reversed(v.replace("/", "-").split("-"))))
+            if not f:
+                avisar(f"«{v}» no es una fecha (DD-MM, p. ej. 21-06)")
+                continue
+        else:
+            f = next(f for k_, _n, f in lista if k_ == k)
+        quitar_pruebas("fecha", "estacion", "temporada")
+        d = manual.poner_fecha(f)
+        avisar("Fecha: " + (manual.texto_hora(d) if d else "hoy"))
+
+
+def elegir_clima():
+    sel = None  # (al abrir, en lo puesto)
+    while True:
+        ti = manual.leer_tiempo() or {}
+        puesto = ti.get("clima") or "real"
+        filas = [("real", "El de Jaén", tiempo_ahora()[0] if not ti else "el de verdad")] + [(k, n, d) for k, n, d, _l in manual.CLIMAS]
+        if sel is None:
+            sel = next((j for j, f in enumerate(filas) if f[0] == puesto), 0)
+        i = cuadricula([(n + (" ✓" if k == puesto else ""), d, mini_manual("clima", k, k == puesto)) for k, n, d in filas],
+                       "Clima · Intro: elegir · ✓: lo puesto · Esc: volver", sel)
+        if i is None:
+            return
+        sel = i
+        k = filas[i][0]
+        if k == "real":
+            quitar_pruebas("tiempo")
+            manual.quitar("tiempo")
+            avisar("Clima: el de Jaén")
+            continue
+        inten = None
+        if isinstance(manual.CLIMAS[i - 1][3], dict):
+            inten = elegir_intensidad(k, ti.get("intensidad") if ti.get("clima") == k else None)
+            if inten is None:
+                continue
+        quitar_pruebas("tiempo")
+        manual.poner_tiempo(k, inten)
+        avisar("Clima: " + manual.texto_tiempo(manual.leer_tiempo()).lower())
+
+
+def elegir_intensidad(clima, actual):
+    j, _ = rofi(list(manual.INTENSIDADES), sel=manual.INTENSIDADES.index(actual or "normal"),
+                marcador=f"Intensidad: {manual.NOMBRE_CLIMA[clima].lower()}")
+    return manual.INTENSIDADES[j] if j is not None and j >= 0 else None
+
+
+# ─────────────────────────── eventos ───────────────────────────
+
+
+def mini_evento(accion):
+    f = MINI_EVENTOS / f"{arbol.clave(accion)}.jpg"
+    return str(f) if f.exists() else None
+
+
+def mini_grupo(clave):
+    f = MINI_EVENTOS / f"grupo_{clave}.jpg"
+    return str(f) if f.exists() else None
+
+
+def eventos():
+    """Los grupos de eventos y el acceso a la hora manual del eclipse."""
+    sel = 0
+    grupos = [(k, n, arbol.RESUMEN[k]) for k, n, *_ in [arbol.TODOS] + arbol.EVENTOS]
+    while True:
+        filas = [(n, d, mini_grupo(k)) for k, n, d in grupos]
+        filas.append(("Luna roja", "Eclipse total · fija la fecha y la hora manuales", mini_evento("@luna_roja")))
+        i = cuadricula(filas, "Eventos · Esc: volver", sel)
+        if i is None:
+            return
+        sel = i
+        if i == len(grupos):
+            out = accion_evento("@luna_roja", "Luna roja")
+            if out:
+                avisar(out.splitlines()[-1])
+        else:
+            eventos_de(grupos[i][0], grupos[i][1])
+
+
+def eventos_de(clave, titulo):
+    lista = [x for k, _n, li in arbol.EVENTOS if clave in (k, "todos") for x in li]
+    sel = 0
+    while True:
+        i = cuadricula([(n, d, mini_evento(a)) for a, n, d in lista],
+                       f"{titulo} · Intro: que salga ahora · escribe para buscar · Esc: volver", sel)
+        if i is None:
+            return
+        sel = i
+        out = accion_evento(lista[i][0], lista[i][1])
+        if out:
+            avisar(out.splitlines()[-1])
+
+
+def lo_tapa(a):
+    """Lo que no deja ver ese evento ahora mismo («esta tormenta»…), o None."""
+    if VOLCAR is not None or not valor(config(), "mundo.nubes_reales", True):
+        return None
+    try:
+        import tiempo
+        return arbol.lo_tapa(a, tiempo.visto(config().get("tiempo", {})))
+    except Exception:  # (sin saber el tiempo, se lanza y ya)
+        return None
+
+
+def accion_evento(a, nombre):
+    """Lanza el evento; si con el tiempo que hace no se vería, antes lo dice y ofrece despejar el cielo mientras dure."""
+    claro = []
+    que = lo_tapa(a)
+    if que:
+        j, _ = rofi(["Despejar el cielo mientras dure" + gris("luego vuelve el tiempo de ahora"),
+                     "Que salga igualmente" + gris("solo se vería su resplandor" if arbol.clave(a) in arbol.RESPLANDOR else "aunque no se vea")],
+                    f"Con {que} no se vería «{escapar(nombre.rstrip('…'))}»: queda detrás de {'la niebla' if 'niebla' in que else 'las nubes'} · Esc: volver",
+                    marcador="No se vería")
+        if j is None or j < 0:
+            return ""
+        claro = ["--claro"] if j == 0 else []
+    args = orden_evento(a, bool(claro))
+    return cmd("outer-evento", *claro, *args) if args else ""
+
+
+def orden_evento(a, claro=False):
+    """Los argumentos de outer-evento para ese evento (preguntando lo que haga falta), o None si no hay nada que lanzar."""
+    if a == "@luna_roja":
+        return ["--luna-roja"]
+    if a.startswith("~"):
+        return ["--celebrar", a[1:]]
+    if a.startswith("+"):
+        return ["--temporada-evento", a[1:]]
+    if not a.startswith("@"):
+        return [a]
+    if a in ("@examen", "@entrega", "@cumpleaños"):
+        tipo = a[1:]
+        titulo = preguntar({"examen": "Título (p. ej. Examen de Física)", "entrega": "Título (p. ej. Entrega de GI)",
+                            "cumpleaños": "Nombre (p. ej. Ana)"}[tipo])
+        if not titulo:
+            return None
+        dias = preguntar("Días que faltan (0 = hoy, versión especial)", opciones=["3", "1", "0", "5"])
+        if dias is None or not dias.isdigit():
+            return None
+        return ["--aviso", tipo, titulo, dias]
+    if a == "@constelacion":
+        lista = leer_json(ESTADO / "estado.json", {}).get("constelaciones")
+        if not lista:
+            avisar("Ninguna a la vista ahora" if lista is not None else "Sin estrellas reales (o la capa en pausa)")
+            return None
+        j, _ = rofi([escapar(n) + gris(f"{al}° de altura" + (" · tapada por nubes" if nub and not claro else "")) for n, al, nub in lista],
+                    "Las que se ven ahora desde Jaén · Esc: volver", marcador="Constelación")
+        return ["--constelacion", lista[j][0]] if j is not None and j >= 0 else None
+    return {"@anyo": ["--estrella-del-anyo", "explota"], "@descanso": ["--uso", "95"], "@aniversario": ["--aniversario"],
+            "@nota": ["--nota-nueva"]}[a]
+
+
+# ─────────────────────────── temporada (Interruptores) ───────────────────────────
+
+
+def config_temporada():
+    try:
+        with open(AJUSTES, "rb") as f:
+            base = tomllib.load(f).get("temporada", {})
+    except (OSError, tomllib.TOMLDecodeError):
+        base = {}
+    aj = leer_json(ESTADO / "ajustes.json", {})
+    for n, v in aj.get("temporada_deco", {}).items():
+        base.setdefault(n, {})["activa"] = bool(v)
+    base.setdefault("eventos", {}).update(aj.get("temporada_eventos", {}))
+    return base
+
+
+def temporada():
+    """Encender o apagar las animaciones, la decoración de cada temporada y cada día señalado."""
+    sel = 0
+    while True:
+        c = config_temporada()
+        hoy = ", ".join(leer_json(ESTADO / "estado.json", {}).get("temporada") or []) or "ninguna"
+        anim = c.get("eventos", {}).get("activos", True)
+        filas = [(f"{SI if anim else NO}   Animaciones de temporada" + gris("salen solas de vez en cuando, y el momento de cada día"), "anim")]
+        for titulo, lista in (("Decoración de temporada", arbol.TEMPORADAS), ("Días señalados", arbol.SEÑALADOS)):
+            filas.append((cabecera(titulo), None))
+            filas += [(f"{SI if c.get(n, {}).get('activa', True) else NO}   {t}" + gris(d), n) for n, t, d in lista]
+        i, _ = rofi([f[0] for f in filas], f"Hoy: {escapar(hoy)} · Intro: encender / apagar · Esc: volver", sel=sel,
+                    marcador="Temporada y días señalados", activos=[k for k, f in enumerate(filas) if f[0].startswith(SI)])
+        if i is None or i < 0:
+            return
+        sel = i
+        a = filas[i][1]
+        if a == "anim":
+            ajuste("temporada_eventos.activos", not anim)
+        elif a:
+            ajuste(f"temporada_deco.{a}", not c.get(a, {}).get("activa", True))
+
+
+# ─────────────────────────── fechas ───────────────────────────
+
+
+def fechas():
+    """Todo en una: añadir, lo que va a pasar (agenda) y tus fechas (Intro: borrar)."""
+    sel = 0
+    while True:
+        nuevo = refrescar_datos()
+        ag = leer_json(MENU / "agenda.json", [])
+        try:
+            mias = [(l_.strip(), n) for l_, n in json.loads(cmd("outer-fecha", "list", "--json") or "[]")]  # (línea, nombre)
+        except ValueError:
+            mias = []
+        filas = [(f"{ICONO['añadir']}   Añadir una fecha…" + gris("cumpleaños, especial o aniversario"), "añadir"),
+                 (cabecera("Próximas fechas"), None)]
+        if not ag:
+            filas.append(("   " + ("(preparando la agenda: vuelve a abrir en unos segundos)" if nuevo else "(nada a la vista)"), None))
+        for e in ag[:40] + [e for e in ag[40:] if e.get("tipo") == "eclipse_luna"]:
+            filas.append((f"   <b>{escapar(e['cuando'])}</b> · {escapar(e['titulo'])}" + gris(e.get("que", "")), None))
+        filas.append((cabecera("Tus fechas (Intro: borrar)"), None))
+        if not mias:
+            filas.append(("   (ninguna)", None))
+        for l_, nombre in mias:
+            filas.append((f"{ICONO['borrar']}   {escapar(l_)}", ("borrar", nombre)))
+        i, _ = rofi([f[0] for f in filas], "Esc: volver", sel=sel, marcador="Fechas")
+        if i is None or i < 0:
+            return
+        sel = i
+        a = filas[i][1]
+        if a == "añadir":
+            añadir_fecha()
+        elif a and a[0] == "borrar":
+            borrar_fecha(a[1])
+
+
+def añadir_fecha():
+    nombre = preguntar("Nombre (p. ej. Cumpleaños de Ana)")
+    if not nombre:
+        return
+    dia = preguntar("Día y mes (DD-MM, p. ej. 14-03)")
+    if not dia:
+        return
+    j, tipo = rofi(["cumpleaños", "especial", "aniversario"],
+                   "cumpleaños: farolillos y aurora · especial: aurora al contemplar · aniversario: su celebración",
+                   marcador="Tipo")
+    if j is None or j < 0:
+        return
+    avisar(cmd("outer-fecha", "add", nombre, dia, tipo))
+
+
+def borrar_fecha(nombre):
+    j, _ = rofi([f"Sí, borrar «{escapar(nombre)}»", "No"], marcador="¿Borrar?")
+    if j == 0:
+        avisar(cmd("outer-fecha", "rm", nombre))
+
+
+# ─────────────────────────── interruptores ───────────────────────────
+
+INTERRUPTORES = [  # (grupo, [(clave, nombre, qué hace, por defecto)]); lo que ya está en Versiones (día y noche, discreto) no se repite
+    ("Avisos y celebraciones", [("general.avisos", "Avisos de Panel Maestro", "exámenes, entregas y cumpleaños en el cielo", True),
+                                ("celebraciones.activa", "Celebraciones al completar tareas", "fuegos, ráfagas, brindis…", True),
+                                ("nubes.activa", "Recordatorio del registro", "cada hora desde las 19:00 hasta medianoche si falta el de hoy", True)]),
+    ("El cielo real", [("tiempo.activo", "Tiempo real", "nubes, lluvia, viento y nieve de Jaén (Open-Meteo)", False),
+                       ("tiempo.polvo", "Polvo del Sáhara", "el cielo ocre cuando de verdad lo haya (Open-Meteo)", True),
+                       ("mundo.nubes_reales", "Nubes reales", "las del tiempo de verdad, por capas", True),
+                       ("mundo.planetas", "Planetas", "Venus, Marte, Júpiter y Saturno en su sitio", True),
+                       ("mundo.laguna", "Laguna", "en el valle, con los cortijos de la otra orilla", True),
+                       ("mundo.persona", "Quien vive aquí", "cocina, lee, toca la guitarra o mira las estrellas, según la hora", True),
+                       ("mundo.fauna", "Animales", "zorro, conejos, erizo y ciervos, a su hora", True),
+                       ("tiempo.nieve_montaña", "Nieve en la montaña", "más abajo cuanto más frío hace", True),
+                       ("mundo.sombras_nubes", "Sombras de nubes", "cruzan la loma y la montaña con el Sol", True),
+                       ("mundo.hierba_viento", "Hierba con el viento", "las rachas recorren la loma", True),
+                       ("mundo.prado_silvestre", "Prado silvestre", "en Lumbre, matas, espigas y luz sobre la valla", True),
+                       ("mundo.prado_estacional", "Prado de temporada", "en Lumbre, cambia la vegetación del prado silvestre con las estaciones", True),
+                       ("mundo.tienda", "Refugio y leña", "en Lumbre, mostrar el alojamiento y la leña junto al farol", True),
+                       ("mundo.refugio", "Cabaña de madera", "en Lumbre, desactívala para volver a la tienda de lona", True),
+                       ("mundo.sendero", "Sendero de tierra", "en Lumbre, camino entre las flores, portilla y poste con farol", True),
+                       ("mundo.crepusculos", "Amaneceres y atardeceres", "en Lumbre, luz de la mañana y tonos cálidos de la tarde", True),
+                       ("mundo.meteo_detalle", "Lluvia y niebla", "en Lumbre, bancos de niebla, lluvia en profundidad y ondas en la laguna", True),
+                       ("mundo.nubes_cine", "Nubes cinematográficas", "en Lumbre, cirros largos y cúmulos con luz en los bordes", True),
+                       ("mundo.halo", "Halo de 22°", "con cirros, alrededor del Sol o de la Luna", True),
+                       ("mundo.arcoiris", "Arco iris", "tras la lluvia, con el Sol bajo", True),
+                       ("mundo.rayos_crepusculares", "Rayos crepusculares", "al amanecer y al atardecer con nubes", True),
+                       ("mundo.via_lactea", "Vía Láctea", "en su sitio real, de noche", True),
+                       ("mundo.luna", "Luna", "fase y posición reales", True)]),
+    ("El campamento", [("rutina.activa", "Calendario de rutina", "día y entrenamiento en el campamento", True),
+                       ("mundo.arboles_vivos", "Árboles que se mecen", "con el viento real (y la hamaca)", True),
+                       ("mundo.humo_vivo", "Humo de la hoguera", "se va con el viento", True),
+                       ("mundo.estaciones", "Estaciones y temporada", "hojas, nieve, flores, decoración", True)]),
+    ("Constelaciones", [("constelaciones.activa", "Constelaciones que se dibujan", "de vez en cuando, una de las que se ven", True),
+                        ("constelaciones.nombres", "Su nombre", "junto a la figura", True),
+                        ("constelaciones.nombres_estrellas", "Los de sus estrellas", "las principales, más tenues", True)]),
+    ("Sonido", [("letras.activa", "Letra de Spotify", "solo letras sincronizadas", False),
+                ("letras.automatica", "Buscar la letra sin preguntar", "en LRCLIB, por cada canción nueva, a los 3 s de sonar", False),
+                ("contemplacion.sonido", "Sonido", "fuego y melodía al contemplar; trueno", False),
+                ("contemplacion.sonido_ambiente", "Sonido ambiente", "lluvia, viento, grillos y búho (con el sonido)", True)]),
+]
+
+
+def interruptores():
+    sel = 0
+    while True:
+        c = config()
+        filas = []
+        for grupo, items in INTERRUPTORES:
+            filas.append((cabecera(grupo), None, None))
+            for clave, n, d, por_defecto in items:
+                v = bool(valor(c, clave, por_defecto))
+                filas.append((f"{SI if v else NO}   {n}" + gris(d), clave, v))
+                if clave == "letras.automatica":
+                    filas.append(("     Borrar letras guardadas…" + gris("las encontradas y las «sin letra», en este equipo"), borrar_letras, None))
+                if clave == "tiempo.activo":
+                    umbral = valor(c, "tiempo.nieve_bajo", 10)
+                    filas.append((f"     Lluvia → nieve por debajo de {umbral} °C…" + gris("si la precipitación llega fría"), umbral_nieve, None))
+        filas += [(cabecera("Más"), None, None), ("     Temporada y días señalados…" + gris("cada decoración y cada día"), temporada, None),
+                  ("     Calidad gráfica…" + gris("baja, media, alta o ultra: efectos de luz"), calidad, None)]
+        i, _ = rofi([f[0] for f in filas], "Intro: encender / apagar · Esc: volver", sel=sel, marcador="Interruptores",
+                    activos=[k for k, f in enumerate(filas) if f[2]])
+        if i is None or i < 0:
+            return
+        sel = i
+        _, clave, v = filas[i]
+        if clave is None:
+            continue
+        if callable(clave):
+            clave()
+        else:
+            ajuste(clave, not v)
+            if clave == "tiempo.activo":
+                avisar("Tiempo real " + ("apagado" if v else "encendido (la primera petición, en ~1 min)"))
+
+
+def volumen_ahora():
+    """Una barra de texto con el volumen de lo que suena en el fondo (src/volumen.py)."""
+    import volumen as v
+    pct, sonido = v.leer()
+    n = round(pct / 10)
+    return "━" * n + "╌" * (10 - n) + " " + v.texto()
+
+
+def volumen():
+    """La barra (outer-volumen), encima de todo; al cerrarla, se vuelve al menú."""
+    if VOLCAR is None:
+        subprocess.run([str(AQUI / "outer-volumen")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def borrar_letras():
+    """(K9 bis) Vaciar la carpeta de letras guardadas, con confirmación."""
+    import letras
+    g = letras.Guardadas()
+    n = g.cuantas()
+    i, _ = rofi(["Cancelar", f"Borrar {'la canción guardada' if n == 1 else f'las {n} canciones guardadas'}"],
+                f"Se vacía {escapar(str(g.carpeta).replace(str(Path.home()), '~'))} · la próxima vez se volverán a buscar",
+                marcador="Borrar letras guardadas")
+    if i == 1 and VOLCAR is None:
+        g.vaciar()
+        avisar("Letras guardadas borradas")
+
+
+def umbral_nieve():
+    j, s = rofi(["0", "2", "5", "8", "10"], "°C por debajo de los que la precipitación cae como nieve", marcador="Umbral de nieve")
+    if j is not None and j >= 0:
+        ajuste("tiempo.nieve_bajo", int(s))
+
+
+CALIDADES = [("baja", "Baja", "como antes de la fase E12: sin efectos de luz"),
+             ("media", "Media", "resplandor del Sol bajo y halos de las luces"),
+             ("alta", "Alta", "y el contraluz dorado de árboles y hierba (por defecto)"),
+             ("ultra", "Ultra", "y el destello del Sol: rayos y reflejos de lente")]
+EFECTOS_LUZ = [("resplandor", "Resplandor del Sol bajo", "el halo dorado de la hora dorada", "media"),
+               ("halos", "Halos de las luces", "hoguera, farol, guirnalda y Luna", "media"),
+               ("contraluz", "Contraluz", "el filo dorado de las copas con el Sol detrás", "alta"),
+               ("destello", "Destello del Sol", "rayos y reflejos de lente con el Sol bajo", "ultra")]
+
+
+def calidad():
+    """Calidad gráfica (efectos.py): el nivel, cada efecto aparte y si se baja un nivel con batería (en ajustes.json)."""
+    sel = 0
+    while True:
+        c = config()
+        actual = str(valor(c, "grafica.calidad", "alta"))
+        filas = [(cabecera("Nivel"), None, None)]
+        for k, n, d in CALIDADES:
+            filas.append((f"{SI if k == actual else NO}   {n}" + gris(d), "calidad", k))
+        filas.append((cabecera("Cada efecto (si el nivel lo incluye)"), None, None))
+        for k, n, d, desde in EFECTOS_LUZ:
+            v = bool(valor(c, f"grafica.{k}", True))
+            filas.append((f"{SI if v else NO}   {n}" + gris(f"{d} · desde {desde}"), f"grafica.{k}", v))
+        b = bool(valor(c, "grafica.bajar_con_bateria", True))
+        filas.append((cabecera("Batería"), None, None))
+        filas.append((f"{SI if b else NO}   Con batería, un nivel menos" + gris("vuelve al enchufar"), "grafica.bajar_con_bateria", b))
+        i, _ = rofi([f[0] for f in filas], "Intro: elegir / encender / apagar · Esc: volver", sel=sel, marcador="Calidad gráfica",
+                    activos=[j for j, f in enumerate(filas) if f[2] is True or (f[1] == "calidad" and f[2] == actual)])
+        if i is None or i < 0:
+            return
+        sel = i
+        _, clave, v = filas[i]
+        if clave is None:
+            continue
+        if clave == "calidad":
+            ajuste("grafica.calidad", v)
+        else:
+            ajuste(clave, not v)
+
+
+def constelaciones_a_la_vista(e):
+    lista = e.get("constelaciones")
+    if lista is None:
+        return "—" if not e else "sin estrellas reales"
+    return escapar(", ".join(n + (" (nubes)" if nub else "") for n, _a, nub in lista)) or "ninguna"
+
+
+def estado_letra():
+    import letras
+    cfg = config()
+    if not cfg.get("letras", {}).get("activa", False):
+        return "letras apagadas"
+    if VOLCAR is None and not cfg.get("general", {}).get("discreto", False):
+        pista, encontrada = letras.estado_menu()
+        if pista:
+            estado = {"disco": "letra guardada", "red": "letra de LRCLIB",
+                      "sin": "sin letra sincronizada (ya consultada)"}.get(encontrada, "sin letra sincronizada")
+            return escapar(f"{pista.titulo} · {pista.artista} · {estado}")
+    return "—"
+
+
+def filas_estado():
+    """Las líneas de Estado («Nombre: valor», con marcas de Pango): las enseñan rofi y el panel (mando.py)."""
+    cfg_r = config().get("rutina", {})
+    dato = rutina_actual(cfg_r)
+    rotulo = f"{dato.dia} {dato.fecha.day} · {dato.nombre}"
+    if not cfg_r.get("activa", True):
+        rotulo += " · calendario apagado"
+    a = ahora()
+    e = leer_json(ESTADO / "estado.json", {})
+    ag = leer_json(MENU / "agenda.json", [])
+    fresco = e and time.time() - e.get("t", 0) < 120
+    tt, _ = tiempo_ahora()
+    return [f"Fondo: <b>{escapar(a['fondo'])}</b>",
+             f"Versión: {a['disp']} · {a['tiempo']} · modo {a['modo']} · {a['version']}",
+             f"Disposición: {escapar(cmd('outer-disposicion', 'estado'))}",
+             f"Tiempo: {escapar(tt)}",
+             "Rutina · " + escapar(rotulo),
+             "Spotify · " + estado_letra(),
+             "Temporada: " + (escapar(", ".join(e.get("temporada") or [])) or "ninguna"),
+             "Próximo: " + (f"<b>{escapar(ag[0]['cuando'])}</b> · {escapar(ag[0]['titulo'])} · <i>{escapar(ag[0]['que'])}</i>" if ag else "—"),
+             (f"Capa en vivo: {e['cpu']:.1f} % de un núcleo · {e.get('rss_mb')} MB (pico {e.get('rss_pico_mb', '?')} MB)"
+              if fresco and e.get("cpu") is not None
+              else "Capa en vivo: en pausa (pantalla completa, bloqueo o pantallas apagadas)" if a["fondo"] == "activo" else "Capa en vivo: parada"),
+             ("Panel Maestro: se lee bien ✓" if e.get("panel_ok") else
+              f"Panel Maestro: ✗ {escapar(e['panel_error'])}" if e.get("panel_error") else "Panel Maestro: aún sin datos de la capa"),
+             f"Contemplación ahora: {e.get('nivel', 0):.0%}" + (" · madrugada" if e.get("madrugada") else "")
+             + (" · los árboles se mecen" if e.get("arboles_moviendo") else "") + (" · suena el ambiente" if e.get("sonido_ambiente") else ""),
+             "Constelaciones a la vista: " + constelaciones_a_la_vista(e if fresco else {}),
+             "Hora y clima: " + escapar(manual.resumen() or "los reales"),
+             "Pruebas activas: " + (", ".join(pruebas_activas()) or "ninguna")]
+
+
+def estado():
+    rofi(filas_estado(), "Esc: volver", marcador="Estado")
+
+
+# ─────────────────────────── principal ───────────────────────────
+
+
+def principal(una_vez=False):
+    refrescar_datos()
+    sel = 0
+    while True:
+        a = ahora()
+        activo = a["fondo"] == "activo"
+        otro = cambiado()
+        filas = [(ICONO["quitar"] if activo else ICONO["poner"],
+                  "Quitar «Párate a mirar»" + gris("vuelve el fondo de antes") if activo else "Poner «Párate a mirar»", None)]
+        if otro:
+            filas.append((ICONO["real"], "Volver a lo real" + gris(otro), volver_a_lo_real))
+        filas += [(ICONO["escena"], "Escena…" + gris("hora, fecha, clima: se queda hasta «Volver a lo real»"), escena),
+                  (ICONO["evento"], "Eventos…" + gris("pasan una vez y se van"), eventos),
+                  (ICONO["versiones"], "Versiones…" + gris("disposición, día y noche, modo"), versiones),
+                  (ICONO["fechas"], "Fechas…" + gris("lo que va a pasar, añadir y borrar"), fechas),
+                  (ICONO["interruptores"], "Interruptores…" + gris("qué sale solo y qué suena"), interruptores),
+                  (ICONO["volumen"], "Volumen…" + gris(volumen_ahora()), volumen),
+                  (ICONO["estado"], "Estado…" + gris("capa, Panel Maestro, el tiempo"), estado)]
+        i, n = rofi([f"{ic}   {t}" for ic, t, _ in filas], resumen(), sel=sel, marcador="Párate a mirar", atajos=True)
+        if i == "atajo":
+            [volver_a_lo_real, escena, eventos, versiones, fechas, interruptores, estado, volumen][n]()
+            continue
+        if i is None or i < 0 or una_vez:
+            return
+        sel = i
+        if i == 0:
+            out = cmd("outer-fondo", "off" if activo else "on")
+            avisar(out or ("Quitado" if activo else "Puesto"))
+            if not activo:
+                return
+        else:
+            filas[i][2]()
+            sel = min(sel, len(filas) - 1) if filas[i][2] is not volver_a_lo_real else 1
+
+
+# ─────────────────────────── pruebas sin rofi ───────────────────────────
+
+
+def volcar():
+    global VOLCAR
+    VOLCAR = []
+    secciones = [("principal", lambda: principal(True)), ("escena", escena), ("hora", elegir_momento), ("fecha y temporada", elegir_fecha),
+                 ("clima", elegir_clima), ("eventos", eventos)]
+    secciones += [(f"eventos: {n}", lambda k=k, n=n: eventos_de(k, n)) for k, n, *_ in [arbol.TODOS] + arbol.EVENTOS]
+    secciones += [("versiones", versiones), ("fechas", fechas), ("interruptores", interruptores), ("temporada y días", temporada),
+                  ("calidad gráfica", calidad), ("estado", estado)]
+    for nombre, f in secciones:
+        VOLCAR.clear()
+        f()
+        for marcador, mensaje, filas in VOLCAR:
+            print(f"══ {nombre} ({marcador}) ══")
+            if mensaje:
+                print("  " + mensaje.replace("\n", "\n  "))
+            for l_ in filas:
+                print("   │ " + l_)
+        print()
+
+
+def comprobar():
+    """Cada llamada a outer-evento del menú, de verdad pero con un estado temporal (no toca el fondo); los demás comandos,
+    que existan; y los iconos, que estén en alguna fuente instalada."""
+    fallos = 0
+    llamadas = []
+    directas = {"@luna_roja": ["--luna-roja"], "@anyo": ["--estrella-del-anyo", "explota"], "@descanso": ["--uso", "95"], "@aniversario": ["--aniversario"], "@nota": ["--nota-nueva"],
+                "@constelacion": ["--constelacion", "Orión"], "@examen": ["--aviso", "examen", "Prueba", "3"],
+                "@entrega": ["--aviso", "entrega", "Prueba", "1"], "@cumpleaños": ["--aviso", "cumpleaños", "Prueba", "0"]}
+    for _, _t, items in arbol.EVENTOS:
+        for a, n, _d in items:
+            llamadas.append(directas[a] if a.startswith("@") else ["--celebrar", a[1:]] if a.startswith("~") else
+                            ["--temporada-evento", a[1:]] if a.startswith("+") else [a])
+    llamadas += [list(r) for r in REAL]
+    llamadas += [["--claro", "cometa"], ["--arcoiris", "10"], ["--agujero-edad", "3"], ["--bateria", "8"], ["--bateria", "enchufar"], ["--registro", "diario"],
+                 ["--registro", "luciernagas"], ["--constelacion", "Osa Mayor"]]
+    llamadas += [["--manual", "hora", k] for k, *_ in manual.MOMENTOS] + [["--manual", "hora", "19:42"]]
+    llamadas += [["--manual", "tiempo", k] for k, *_ in manual.CLIMAS]
+    llamadas += [["--manual", "tiempo", k, i] for k, _n, _d, li in manual.CLIMAS if isinstance(li, dict) for i in li]
+    llamadas += [["--manual", "fecha", f] for _k, _n, f in arbol.fechas()] + [["--manual", "fecha", "hoy"]]
+    llamadas += [["--manual", "modo", m] for m in ("corre", "congelada")]
+    llamadas += [["--manual", "estado"], ["--manual", "real", "hora"], ["--manual", "real", "tiempo"], ["--manual", "real"]]
+    llamadas += [["--temporada", n] for n, _t, _d in arbol.TEMPORADAS + arbol.SEÑALADOS]
+    with tempfile.TemporaryDirectory() as d:
+        env = dict(os.environ, XDG_STATE_HOME=d)
+        for args in llamadas:
+            r = subprocess.run([str(AQUI / "outer-evento"), *args], capture_output=True, text=True, env=env, timeout=30)
+            ok = r.returncode == 0
+            fallos += not ok
+            print(f"{'ok ' if ok else 'MAL'} outer-evento {' '.join(args)}" + ("" if ok else f"  → {(r.stdout + r.stderr).strip()[:160]}"))
+    import letras
+    with tempfile.TemporaryDirectory() as d:  # (K9 bis) «Borrar letras guardadas…», en una carpeta aparte
+        g = letras.Guardadas(Path(d) / "letras")
+        ok = g.guardar(letras.Simulado.pista, letras.SIN) and g.cuantas() == 1 and g.vaciar() == 1 and g.cuantas() == 0
+        fallos += not ok
+        print(f"{'ok ' if ok else 'MAL'} borrar letras guardadas")
+    r = subprocess.run([str(AQUI / "outer-calibrar"), "--estado"], capture_output=True, text=True, timeout=30)
+    fallos += r.returncode != 0
+    print(f"{'ok ' if r.returncode == 0 else 'MAL'} outer-calibrar --estado")
+    for c_ in ("outer-fondo", "outer-disposicion", "outer-fecha", "outer-discreto", "outer-version", "outer-estilo", "outer-calibrar", "outer-volumen", "outer-mando", "../src/menu_datos.py", "outer-evento",
+               "rotar.sh", "../src/cielo_vivo.py", "../rofi/outer-menu.rasi", "../config/ajustes.toml", "../config/fechas.toml"):
+        ok = os.access(AQUI / c_, os.X_OK) or (AQUI / c_).suffix in (".py", ".rasi", ".toml") and (AQUI / c_).exists()
+        fallos += not ok
+        print(f"{'ok ' if ok else 'MAL'} existe {c_}")
+    for n, g in list(ICONO.items()) + [("sí", SI), ("no", NO)]:
+        r = subprocess.run(["fc-list", f":charset={ord(g):X}", "family"], capture_output=True, text=True)
+        ok = bool(r.stdout.strip())
+        fallos += not ok
+        print(f"{'ok ' if ok else 'MAL'} icono {n} U+{ord(g):X}" + (f" ({r.stdout.splitlines()[0].split(',')[0]})" if ok else ""))
+    print(f"\n{fallos} fallos")
+    return fallos
+
+
+if __name__ == "__main__":
+    if "--volcar" in sys.argv:
+        volcar()
+    elif "--comprobar" in sys.argv:
+        sys.exit(1 if comprobar() else 0)
+    elif "--rofi" in sys.argv or subprocess.run([str(AQUI / "outer-mando")]).returncode:
+        principal()

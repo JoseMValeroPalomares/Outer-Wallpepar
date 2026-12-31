@@ -1,0 +1,20 @@
+[Unit]
+Description=Cielo vivo de «Párate a mirar» (estrella, planetas y eventos sobre awww)
+PartOf=graphical-session.target
+After=graphical-session.target outer-wallpaper.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/Projects/outer-wallpaper/src/cielo_vivo.py
+Environment=LD_PRELOAD=/usr/lib/libgtk4-layer-shell.so
+Nice=10
+Restart=on-failure
+RestartSec=10
+# Red de seguridad de memoria: a partir de MemoryHigh el núcleo recupera memoria antes; MemoryMax es el tope duro.
+# El cgroup cuenta también ~840 MB de búferes de la GPU (Mesa): con 1,5G, al arrancar mandaba ~0,9 GB a swap
+# (2026-12-06); subido con el sí del usuario.
+MemoryHigh=2.5G
+MemoryMax=4G
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,0 +1,265 @@
+#!/usr/bin/env bash
+# Fuerza eventos en el cielo vivo (la capa cielo-vivo tiene que estar en marcha). Ayuda: outer-evento -h
+set -u
+
+EVENTOS=(fugaz satelite bolido pajaros nave cometa lluvia sonda protuberancia llamarada cme aurora disrupcion constelacion
+	zorro conejos erizo ciervos guitarra cocina lectura telescopio)
+declare -A QUE=(
+	[fugaz]="estrella fugaz en cualquier dirección; a veces explota, se parte o parpadea (segundos)"
+	[satelite]="punto que cruza despacio; a veces destella, gira o va en pareja (40–90 s)"
+	[bolido]="fugaz enorme que se fragmenta, deja estela e ilumina la escena (~20 s)"
+	[pajaros]="bandada en V, en fila o suelta, o un búho, cerca del horizonte (25–45 s)"
+	[nave]="nave artesanal: cruza, despega, aterriza tras una loma o curiosea un planeta (30–60 s)"
+	[cometa]="núcleo y coma, cola de polvo curvada y cola de iones azul, en contra de la estrella (6–10 min)"
+	[lluvia]="lluvia de estrellas desde un radiante: empieza ya, brillos variados, algún bólido, por oleadas (2–4 min)"
+	[sonda]="punto de luz que sale de un planeta o del horizonte hacia la estrella (12–18 s)"
+	[protuberancia]="bucle de plasma rojo (H-alfa) anclado en el borde de la estrella; a veces erupciona (25–60 s)"
+	[llamarada]="destello en dos cintas junto a una mancha y luego una arcada de bucles brillantes (30–50 s)"
+	[cme]="eyección de masa coronal: frente, cavidad y núcleo que se alejan (3–5 min); luego, aurora"
+	[aurora]="cortinas verdes con rayos, rojo arriba y borde rosado; arco tranquilo o tormenta con corona (3–6 min)"
+	[disrupcion]="el agujero negro desgarra una estrella en un hilo de luz en espiral (~1 min)"
+	[zorro]="se acerca al fuego por la izquierda, se sienta a mirarlo y se va (~50 s)"
+	[conejos]="tres o cuatro, a saltos, junto a la valla (~1 min)"
+	[erizo]="cruza despacio por delante del fuego, olisqueando (~1 min)"
+	[ciervos]="en la loma de la derecha: el macho vigila y la hembra pace (~2 min)"
+	[guitarra]="quien vive en el campamento toca la guitarra junto al fuego (2 min)"
+	[cocina]="…cocina en la hoguera (2 min)"
+	[lectura]="…lee en la hamaca (2 min)"
+	[telescopio]="…mira por el telescopio (2 min)"
+	[constelacion]="una de las constelaciones que se ven ahora se dibuja, con su nombre (~25 s; con estrellas reales)"
+)
+ESTADO="${XDG_STATE_HOME:-$HOME/.local/state}/outer-wallpaper"
+
+ayuda() {
+	cat <<FIN
+Uso: $(basename "$0") EVENTO [EVENTO…]     uno o varios a la vez
+     $(basename "$0") todos                 los ${#EVENTOS[@]} a la vez
+     $(basename "$0") desfile [SEGUNDOS]    uno detrás de otro (por defecto cada 20 s; Ctrl+C para parar)
+     $(basename "$0") --constelacion NOMBRE  esa constelación o asterismo se dibuja (si se ve ahora: la lista, en
+                                       el menú, Estado; p. ej. Orión, "Osa Mayor", "Triángulo de verano")
+     $(basename "$0") --contemplar [S]      prueba de la contemplación: hace como si no tocaras nada durante S
+                                       segundos (por defecto 200: despierta del todo y vuelve a dormirse)
+     $(basename "$0") --estrella-del-anyo X  ver la estrella del año como estará (sin tocar la de verdad):
+                                       X = 0…1 (parte de su año vivida), lista, explota, resto, real
+     $(basename "$0") --fecha MM-DD         hace como si hoy fuera esa fecha (lluvias reales, fechas especiales);
+                                       --fecha hoy para volver
+     $(basename "$0") --aviso TIPO "TÍTULO" [DÍAS]  un aviso en el fondo de verdad: examen, entrega o cumpleaños
+                                       (DÍAS que faltan; 0 = el mismo día, versión especial)
+     $(basename "$0") --celebrar [NOMBRE]   una celebración (sin nombre, la ráfaga): tic_fuegos tic_luciernagas
+                                       rafaga constelaciones pirueta brindis aurora_verde cohete_tic
+     $(basename "$0") --registro diario|luciernagas  probar un aviso del registro durante 9 s
+     $(basename "$0") --agujero-edad AÑOS|real  ver el agujero negro con esa edad (sin tocar el de verdad)
+     $(basename "$0") --hora HH:MM|real     el cielo real a esa hora de hoy (día, crepúsculo, Luna) y avanza desde ahí
+     $(basename "$0") --tiempo B M A [V D] [clave=valor…]|real  tiempo de prueba: nubes bajas, medias, altas (%),
+                                       viento (km/h) y de dónde sopla (°); claves: lluvia (mm/h), nieve (cm/h), temp (°C),
+                                       codigo (WMO), visib (m), rachas (km/h). P. ej.: --tiempo 20 10 0 10 250 lluvia=0.5
+     $(basename "$0") --luna-roja            totalidad real en fecha y hora manuales (salir con --manual real hora)
+     $(basename "$0") --manual hora MOMENTO|HH:MM · fecha MM-DD|hoy · modo congelada|corre · tiempo CLIMA [INTENSIDAD]
+                                       · real [hora|tiempo] · estado   (sin caducidad; --manual -h para la lista)
+     $(basename "$0") --claro EVENTO        lo mismo, pero antes se abre un claro (sin nubes ni lluvia) que dura lo que el
+                                       evento; luego vuelve el tiempo que hubiera. P. ej.: --claro cometa
+     $(basename "$0") --arcoiris [MIN|no]  el arco iris ya, MIN minutos (10), sin esperar a la lluvia (hace falta el Sol)
+     $(basename "$0") --temporada-evento NOMBRE   una animación de temporada ya (murcielagos, papa_noel, dragon, capsula…; sin nombre, la lista)
+     $(basename "$0") --temporada NOMBRE|real  decoración de temporada de prueba (navidad, halloween, pi, san_lucas…; sin nombre, la lista)
+     $(basename "$0") --estacion primavera|verano|otoño|invierno|real
+     $(basename "$0") --bateria PCT|enchufar|real  como si la batería estuviera a PCT (sin cargador) o al enchufar
+     $(basename "$0") --uso MIN|real        como si llevaras MIN minutos seguidos (≥ 90: el tronco se ilumina)
+     $(basename "$0") --aniversario         la celebración de los aniversarios del juego (sale en ~1 s)
+     $(basename "$0") --nota-nueva          el destello de una nota nueva (en una estrella cualquiera de la constelación)
+     $(basename "$0") -h | --help           esta ayuda
+
+Las pruebas (--fecha, --hora, --tiempo, --temporada…) caducan solas a las 3 h y al reiniciar el ordenador; --manual, no.
+
+Eventos:
+FIN
+	local e
+	for e in "${EVENTOS[@]}"; do printf '  %-14s %s\n' "$e" "${QUE[$e]}"; done
+	cat <<FIN
+
+Ejemplos:
+  $(basename "$0") nave
+  $(basename "$0") cometa bolido
+  $(basename "$0") desfile 30
+  $(basename "$0") --tiempo 20 20 10 45 270 rachas=75   viento fuerte: los árboles y la hamaca se mecen
+  $(basename "$0") --tiempo 0 0 85 10 250               cirros: el halo de 22° (y parhelios con el Sol bajo)
+  $(basename "$0") --tiempo 40 30 10 10 250             al amanecer o al atardecer: rayos crepusculares
+  $(basename "$0") --tiempo 30 20 0 5 250 lluvia=0.5    lluvia floja: con el Sol bajo, arco iris (o --arcoiris)
+  $(basename "$0") --tiempo real                        volver al tiempo de verdad
+
+Los eventos salen en ~1 s. Para ver qué ha salido: journalctl --user -u cielo-vivo -f
+Con batería no salen eventos solos, pero los forzados sí. Con la pantalla apagada esperan a que se encienda.
+De día, los del cielo nocturno (fugaces, lluvias, auroras, cometas, satélites) salen atenuados por la luz del cielo.
+FIN
+}
+
+pedir() {  # pedir NOMBRE… → la capa lo lee en su siguiente fotograma
+	mkdir -p "$ESTADO"
+	printf '%s\n' "$@" >>"$ESTADO/forzar"  # >>: si ya había otra orden sin leer, se suman
+}
+
+[[ $# -eq 0 || $1 == -h || $1 == --help ]] && { ayuda; [[ $# -eq 0 ]] && exit 1; exit 0; }
+systemctl --user is-active --quiet cielo-vivo || echo "Aviso: la capa cielo-vivo no está en marcha (systemctl --user start cielo-vivo)" >&2
+
+case $1 in
+	--luna-roja)
+		exec python3 "$(dirname "$(readlink -f "$0")")/../src/manual.py" luna-roja
+		;;
+	--manual)  # la hora y el clima a tu gusto, sin caducidad (manual.py; el menú: Escena)
+		shift
+		exec python3 "$(dirname "$(readlink -f "$0")")/../src/manual.py" "$@"
+		;;
+	--agujero-edad)
+		mkdir -p "$ESTADO"
+		if [[ ${2:-} == real ]]; then rm -f "$ESTADO/prueba_agujero"; echo "agujero negro: el de verdad"
+		elif [[ ${2:-} =~ ^[0-9]+([.][0-9]+)?$ ]]; then printf '%s' "$2" >"$ESTADO/prueba_agujero"; echo "agujero negro con $2 años (prueba). Luego: $(basename "$0") --agujero-edad real"
+		else echo "--agujero-edad: años (0.5, 1, 3…) o real" >&2; exit 1; fi
+		;;
+	--hora | --estacion | --bateria)
+		mkdir -p "$ESTADO"
+		v=${2:-}
+		f="$ESTADO/prueba_${1#--}"
+		if [[ $v == real ]]; then rm -f "$f"; echo "${1#--}: la de verdad"; exit 0; fi
+		case $1 in
+			--hora) [[ $v =~ ^([01]?[0-9]|2[0-3]):[0-5][0-9]$ ]] || { echo "--hora HH:MM o real" >&2; exit 1; } ;;
+			--estacion)
+				case $v in primavera) v=0 ;; verano) v=1 ;; otoño | otono) v=2 ;; invierno) v=3 ;;
+					*) echo "--estacion primavera|verano|otoño|invierno|real" >&2; exit 1 ;; esac ;;
+			--bateria)
+				if [[ $v == enchufar ]]; then v=-1
+				elif ! [[ $v =~ ^[0-9]+$ ]]; then echo "--bateria PCT, enchufar o real" >&2; exit 1; fi ;;
+		esac
+		printf '%s' "$v" >"$f"
+		echo "${1#--} de prueba: ${2}. Para volver: $(basename "$0") $1 real"
+		;;
+	--temporada)  # la decoración de una temporada, sin esperar a su fecha
+		mkdir -p "$ESTADO"
+		case ${2:-} in
+			real) rm -f "$ESTADO/prueba_temporada"; echo "temporada: la de verdad (ajustes.toml)"; exit 0 ;;
+			navidad | nochevieja | reyes | primavera | verano | san_juan | otoño | otono | halloween | \
+				pi | yuri | luna | darwin | libro | tierra | andalucia | san_lucas | accion_gracias | año_chino | san_anton | punto_azul | ano_chino)
+				v=${2/otono/otoño}; v=${v/ano_chino/año_chino}; printf '%s' "$v" >"$ESTADO/prueba_temporada"
+				echo "temporada de prueba: $v. Para volver: $(basename "$0") --temporada real" ;;
+			*) echo "--temporada navidad|nochevieja|reyes|primavera|verano|san_juan|otoño|halloween|pi|yuri|luna|darwin|libro|tierra|andalucia|san_lucas|accion_gracias|año_chino|san_anton|punto_azul|real" >&2; exit 1 ;;
+		esac
+		;;
+	--temporada-evento)  # una animación de temporada ahora mismo
+		mkdir -p "$ESTADO"
+		[[ -n ${2:-} ]] || { echo "--temporada-evento murcielagos|esqueletos|fantasma|fuego_verde|remolino|ciguenas|luna_cosecha|papa_noel|melodia|muñeco|campanadas|camellos|corazon|confeti|mariposas|farolillos_san_juan|tormenta_seca|vencejos|velas|pi|capsula|alunizaje|arbol_vida|paginas|tierra|fuegos_andalucia|fuegos_feria|velas_flotantes|dragon|punto_azul" >&2; exit 1; }
+		printf '%s\n' "$2" >>"$ESTADO/forzar_temporada"
+		echo "animación de temporada: $2 (en ~1 s)"
+		;;
+	--tiempo)  # nubes reales de prueba (sin red): bajas medias altas en %, y viento km/h y de dónde sopla
+		mkdir -p "$ESTADO"
+		if [[ ${2:-} == real ]]; then rm -f "$ESTADO/prueba_tiempo"; echo "tiempo: el de verdad (si [tiempo] activo = true)"; exit 0; fi
+		shift
+		[[ $# -ge 3 && "$*" =~ ^[0-9.\ ]+([a-z_]+=-?[0-9.]+\ ?)*$ ]] || { echo "--tiempo BAJAS MEDIAS ALTAS [VIENTO_KMH DIRECCION] [clave=valor…] (0–100 %) o real" >&2; exit 1; }
+		printf '%s' "$*" >"$ESTADO/prueba_tiempo"
+		echo "tiempo de prueba: nubes bajas $1 %, medias $2 %, altas $3 %${4:+, viento $4 km/h}${5:+ del $5°}. Para volver: $(basename "$0") --tiempo real"
+		;;
+	--claro)  # abre un claro y, cuando se han ido las nubes, lanza el evento; la capa lo cierra cuando acaba (cuidar_claro)
+		shift
+		[[ $# -ge 1 && $1 != --claro ]] || { echo "--claro EVENTO (o la orden que lo lanza: --temporada-evento dragon…)" >&2; exit 1; }
+		mkdir -p "$ESTADO"; : >"$ESTADO/claro"
+		(sleep "${OUTER_CLARO_ESPERA:-12}"; [[ -e $ESTADO/claro ]] && exec "$0" "$@") >/dev/null 2>&1 &
+		echo "se abre un claro: el evento sale en ~12 s; al acabar, vuelve el tiempo de antes"
+		;;
+	--arcoiris)  # el arco iris MIN minutos, sin lluvia (la geometría es la real: hace falta el Sol entre 0° y 55°)
+		mkdir -p "$ESTADO"
+		if [[ ${2:-} == no ]]; then rm -f "$ESTADO/prueba_arcoiris"; echo "arco iris: solo cuando toque"; exit 0; fi
+		min=${2:-10}
+		[[ $min =~ ^[0-9]+$ ]] || { echo "--arcoiris [MIN|no]" >&2; exit 1; }
+		echo $(( $(date +%s) + min * 60 )) >"$ESTADO/prueba_arcoiris"
+		echo "arco iris durante $min min (sale con un fundido de ~1,5 min; si el Sol está bajo el horizonte o a más de 55°, no se ve)"
+		;;
+	--uso)
+		mkdir -p "$ESTADO"
+		if [[ ${2:-} == real ]]; then rm -f "$ESTADO/prueba_uso"; echo "uso: el de verdad"
+		elif [[ ${2:-} =~ ^[0-9]+$ ]]; then printf '%s' "$2" >"$ESTADO/prueba_uso"; echo "uso de prueba: $2 min. Para volver: $(basename "$0") --uso real"
+		else echo "--uso MIN o real" >&2; exit 1; fi
+		;;
+	--aniversario)
+		mkdir -p "$ESTADO"; : >"$ESTADO/forzar_aniversario"; echo "aniversario en ~1 s (~30 s: onda dorada, nave que despega, estrellas)"
+		;;
+	--nota-nueva)
+		mkdir -p "$ESTADO"; : >"$ESTADO/prueba_nota"; echo "destello en ~1 s (en la constelación, abajo a la derecha del centro)"
+		;;
+	--registro)
+		[[ ${2:-} == diario || ${2:-} == luciernagas ]] || { echo "--registro diario|luciernagas" >&2; exit 1; }
+		mkdir -p "$ESTADO"
+		printf '%s' "$2" >"$ESTADO/forzar_registro"
+		echo "Prueba del registro durante 9 s ($2)"
+		;;
+	--aviso | --celebrar)
+		mkdir -p "$ESTADO"
+		[[ ${2:-} == legendaria ]] && { echo "La legendaria no se puede ver a propósito." >&2; exit 1; }
+		if [[ $1 == --aviso ]]; then
+			[[ $# -ge 3 ]] || { echo "--aviso TIPO \"TÍTULO\" [DÍAS]" >&2; exit 1; }
+			python3 -c 'import json,sys; print(json.dumps({"aviso": [sys.argv[1], sys.argv[2], int(sys.argv[3])]}))' "$2" "$3" "${4:-3}" >>"$ESTADO/forzar_aviso"
+		else
+			python3 -c 'import json,sys; print(json.dumps({"celebrar": sys.argv[1] or None}))' "${2:-}" >>"$ESTADO/forzar_aviso"
+		fi
+		echo "pedido; sale en ~1 s (con batería o una ventana a pantalla completa, espera). Registro: journalctl --user -u cielo-vivo -f"
+		;;
+	--fecha)
+		f=${2:-}
+		mkdir -p "$ESTADO"
+		if [[ $f == hoy ]]; then
+			rm -f "$ESTADO/prueba_fecha"; echo "fecha: la de hoy (en ~3 s)"
+		elif [[ $f =~ ^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$ ]]; then
+			printf '%s' "$f" >"$ESTADO/prueba_fecha"; echo "fecha de prueba: $f (en ~3 s). Para volver: $(basename "$0") --fecha hoy"
+		else
+			echo "--fecha: MM-DD (por ejemplo 08-12) o hoy" >&2; exit 1
+		fi
+		;;
+	--estrella-del-anyo)
+		x=${2:-}
+		mkdir -p "$ESTADO"
+		case $x in
+			real) rm -f "$ESTADO/prueba_anyo"; echo "estrella del año: la de verdad (en ~3 s)" ;;
+			explota) printf 'explota %s' "${EPOCHREALTIME}" >"$ESTADO/prueba_anyo"
+				echo "estrella del año: explosión de prueba (~1 min). Luego: $(basename "$0") --estrella-del-anyo real" ;;
+			resto | lista) printf '%s' "$x" >"$ESTADO/prueba_anyo"; echo "estrella del año: $x (prueba)" ;;
+			*)
+				[[ $x =~ ^(0(\.[0-9]+)?|1(\.0+)?)$ ]] || { echo "--estrella-del-anyo: 0…1, lista, explota, resto o real" >&2; exit 1; }
+				printf '%s' "$x" >"$ESTADO/prueba_anyo"; echo "estrella del año: como a los $x de su vida (prueba)" ;;
+		esac
+		;;
+	--constelacion)
+		[[ -n ${2:-} ]] || { echo "--constelacion NOMBRE (p. ej. Orión, \"Osa Mayor\")" >&2; exit 1; }
+		pedir "constelacion=${2// /_}"
+		echo "pedido: $2 (sale en ~1 s si se ve ahora; si no, lo dice el registro: journalctl --user -u cielo-vivo -f)"
+		;;
+	--contemplar)
+		dura=${2:-200}
+		[[ $dura =~ ^[0-9]+$ ]] || { echo "--contemplar: los segundos tienen que ser un número" >&2; exit 1; }
+		[[ $(cat "$ESTADO/version" 2>/dev/null || echo contemplativa) == normal ]] &&
+			echo "Aviso: estás en la versión normal, que no despierta (outer-version contemplativa)" >&2
+		mkdir -p "$ESTADO"
+		trap 'rm -f "$ESTADO/quieto"; echo; echo "$(date +%T) vuelve a dormirse (en unos segundos)"; exit 0' INT TERM
+		touch "$ESTADO/quieto"
+		echo "$(date +%T) quieto: despierta poco a poco durante 2,5 min (Ctrl+C para acabar antes)"
+		sleep "$dura"
+		rm -f "$ESTADO/quieto"
+		echo "$(date +%T) vuelve a dormirse (en unos segundos)"
+		;;
+	todos)
+		pedir todos
+		echo "pedidos los ${#EVENTOS[@]} eventos a la vez"
+		;;
+	desfile)
+		cada=${2:-20}
+		[[ $cada =~ ^[0-9]+$ ]] || { echo "desfile: los segundos tienen que ser un número" >&2; exit 1; }
+		for e in "${EVENTOS[@]}"; do
+			pedir "$e"
+			echo "$(date +%T) $e — ${QUE[$e]}"
+			sleep "$cada"
+		done
+		;;
+	*)
+		for e in "$@"; do
+			[[ -n ${QUE[$e]+x} ]] || { echo "No conozco el evento «$e». Mira: $(basename "$0") -h" >&2; exit 1; }
+		done
+		pedir "$@"
+		echo "pedido: $* (sale en ~1 s)"
+		;;
+esac

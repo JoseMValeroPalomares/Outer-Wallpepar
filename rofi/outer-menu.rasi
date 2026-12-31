@@ -1,0 +1,11 @@
+/* Menú de «Párate a mirar» en rofi (outer-menu --rofi): el mismo estilo que tus menús (themes/Panel.rasi, por RofiBeats), más ancho.
+   Lo encendido («active») sale en el color de acento: ya lo hace el tema */
+@import "~/.config/rofi/config-rofi-Beats-menu.rasi"
+
+window               { width: 860px; }
+listview             { lines: 14; }
+/* el resumen de arriba (varias líneas, con negritas y lo secundario en pequeño) */
+textbox              { markup: true; }
+textbox-prompt-colon { str: "󰋵"; }
+entry                { placeholder: "Párate a mirar"; }
+element              { padding: 8px 14px; }

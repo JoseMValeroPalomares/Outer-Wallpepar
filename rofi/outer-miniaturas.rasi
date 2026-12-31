@@ -1,0 +1,6 @@
+/* Las pantallas con miniaturas (Versiones, Escena, Eventos): la cuadrícula del selector de fondos (SUPER+U), con 4 columnas */
+@import "~/.config/rofi/config-wallpaper.rasi"
+
+window   { width: 52%; }
+listview { columns: 4; lines: 3; cycle: true; }   /* 12 casillas = 3 filas completas; los bordes dan la vuelta */
+entry    { placeholder: " Versiones · flechas para moverte · Intro: elegir · ✓: lo que está puesto · Esc: volver"; }

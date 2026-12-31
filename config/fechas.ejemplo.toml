@@ -1,0 +1,11 @@
+# Fechas que vuelven cada año (el fondo las relee solo al cambiar). Día en formato «DD-MM».
+# Tipos: cumpleaños (farolillos todo el día, aurora al contemplar y, días antes, una fugaz con el nombre)
+#        especial   (solo la aurora al pararte a mirar)
+#        aniversario (aurora y una celebración especial al contemplar)
+# Lo cómodo:  outer-fecha add "Ana" 14-03 cumpleaños   ·  quitarla: outer-fecha rm "Ana"  ·  ver: outer-fecha list
+# A mano: copia este archivo a config/fechas.toml (no se sube a git: son tus fechas).
+
+[[fechas]]
+nombre = "Ana"
+dia = "14-03"
+tipo = "cumpleaños"

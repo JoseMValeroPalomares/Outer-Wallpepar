@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# outer-volumen: el volumen de lo que suena en el fondo; sin nada, una barra. Ayuda: outer-volumen --help
+AQUI="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+exec env LD_PRELOAD=/usr/lib/libgtk4-layer-shell.so python3 "$AQUI/../src/volumen.py" "$@"

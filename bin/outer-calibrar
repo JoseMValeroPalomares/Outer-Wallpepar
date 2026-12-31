@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# outer-calibrar: dónde está cada monitor en la mesa, para la panorámica física (fase F). Ayuda: outer-calibrar --help
+AQUI="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+exec env LD_PRELOAD=/usr/lib/libgtk4-layer-shell.so python3 "$AQUI/../src/calibrar.py" "$@"

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Modo discreto del fondo «Párate a mirar»: avisos y celebraciones sin texto (siguen las animaciones).
+#   outer-discreto          cambia (encendido ↔ apagado)
+#   outer-discreto on|off   lo fija
+#   outer-discreto estado   cómo está
+# Al compartir pantalla se pone solo mientras dura, aunque aquí esté apagado. Para siempre: discreto = true en config/ajustes.toml
+set -u
+F="${XDG_STATE_HOME:-$HOME/.local/state}/outer-wallpaper/discreto"
+mkdir -p "$(dirname "$F")"
+case ${1:-cambiar} in
+	on | si | sí) touch "$F" ;;
+	off | no) rm -f "$F" ;;
+	cambiar) if [[ -e $F ]]; then rm -f "$F"; else touch "$F"; fi ;;
+	estado) ;;
+	-h | --help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+	*) echo "Uso: outer-discreto [on|off|estado]" >&2; exit 1 ;;
+esac
+if [[ -e $F ]]; then echo "modo discreto: encendido (sin texto)"; else echo "modo discreto: apagado (se enciende solo al compartir pantalla)"; fi

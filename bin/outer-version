@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Cambia de versión del fondo sin reiniciar nada (la capa en vivo lo nota en ~3 s).
+#   outer-version                  dice cuál está puesta
+#   outer-version contemplativa    discreta; si te paras a mirar (sin tocar nada), despierta
+#   outer-version normal           como siempre: igual de generosa se mire o no
+set -u
+ESTADO="${XDG_STATE_HOME:-$HOME/.local/state}/outer-wallpaper"
+DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+por_defecto=$(sed -nE 's/^VERSION = "([a-z]+)".*/\1/p' "$DIR/../src/generate.py")
+actual=$(cat "$ESTADO/version" 2>/dev/null || echo "$por_defecto")
+case ${1:-} in
+	"") echo "versión: $actual" ;;
+	-h | --help) sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//' ;;
+	normal | contemplativa)
+		mkdir -p "$ESTADO" && printf '%s' "$1" >"$ESTADO/version"
+		echo "versión: $1 (en ~3 s)"
+		;;
+	*) echo "No conozco «$1». Usa: $(basename "$0") normal | contemplativa" >&2; exit 1 ;;
+esac

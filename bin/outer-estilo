@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""Selecciona el paisaje sin tocar los fotogramas, el clima ni la disposición."""
+import argparse
+import fcntl
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from estilo import ARCHIVO, PAISAJES, elegido
+
+
+def guardar(nombre):
+    tmp = ARCHIVO.with_suffix(".tmp")
+    tmp.write_text(nombre + "\n")
+    tmp.replace(ARCHIVO)
+
+
+def cambiar(nombre):
+    antes = elegido()
+    if nombre == antes:
+        return
+    guardar(nombre)
+    # try-restart respeta la pausa y el apagado.
+    orden = ["systemctl", "--user", "try-restart", "cielo-vivo.service"]
+    try:
+        subprocess.run(orden, check=True, timeout=25)
+    except (OSError, subprocess.SubprocessError) as error:
+        guardar(antes)
+        sys.exit(f"No se pudo recargar la capa ({error}). Se conserva {antes}.")
+
+
+p = argparse.ArgumentParser(description=__doc__)
+p.add_argument("estilo", nargs="?", default="estado", choices=(*PAISAJES, "estado"))
+op = p.parse_args().estilo
+if op != "estado":
+    ARCHIVO.parent.mkdir(parents=True, exist_ok=True)
+    with ARCHIVO.with_suffix(".lock").open("a") as cierre:
+        fcntl.flock(cierre, fcntl.LOCK_EX)
+        cambiar(op)
+print(f"Paisaje {elegido()}")

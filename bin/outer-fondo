@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# Encender o apagar el fondo «Párate a mirar» como un fondo más (lo llama el selector de SUPER+U).
+#   outer-fondo on              lo pone (y vuelve tras reiniciar)
+#   outer-fondo off             lo quita del todo (tras reiniciar, sale el último fondo elegido)
+#   outer-fondo pausa           lo para sin olvidarlo (para probar otro fondo; «on» lo devuelve)
+#   outer-fondo estado          activo / pausado / apagado
+#   outer-fondo estrenar [DIR]  cambia los fotogramas por los de DIR (por defecto cache/frames_nuevo) de golpe; los de
+#                               antes quedan en _papelera/ (para volver: estrenar esa carpeta)
+# Un solo responsable de awww: mientras está activo, rotar.sh; al apagarlo, nada nuestro queda en marcha.
+# Los servicios siguen habilitados siempre (deshabilitar una unidad enlazada la borra): la marca «apagado»
+# hace que rotar.sh y cielo_vivo.py salgan sin hacer nada al arrancar, también al iniciar sesión.
+# Si al encenderlo no llega a verse en 20 s, vuelve al último fondo estático y lo apunta en fondo.log.
+set -u
+AQUI="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"  # bin/
+RAIZ="$(dirname "$AQUI")"
+ESTADO="${XDG_STATE_HOME:-$HOME/.local/state}/outer-wallpaper"
+LOG="$ESTADO/fondo.log"
+UNIDADES=(outer-wallpaper.service cielo-vivo.service)
+mkdir -p "$ESTADO"
+
+log() {  # sin pasar de ~256 KB: el viejo queda en fondo.log.1
+	[[ -f $LOG ]] && (( $(stat -c %s "$LOG") > 256000 )) && mv -f "$LOG" "$LOG.1"
+	printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$LOG"
+}
+
+activo() { [[ ! -e $ESTADO/apagado ]] && systemctl --user is-active --quiet outer-wallpaper.service; }
+
+nuestro_en_pantalla() {  # ¿awww enseña ya fotogramas nuestros en todos los monitores que nos tocan?
+	local q solo linea mon visto=1
+	q=$(awww query 2>/dev/null) || return 1
+	solo=$(cat "$ESTADO/solo" 2>/dev/null)  # «solo en un monitor»: el otro lleva su fondo
+	while read -r linea; do
+		[[ $linea =~ ([A-Za-z0-9._-]+):\ [0-9]+x[0-9]+ ]] || continue
+		mon=${BASH_REMATCH[1]}
+		[[ -n $solo && $mon != "$solo" ]] && continue
+		[[ -d $RAIZ/cache/frames/$mon ]] || continue  # (un monitor sin fotogramas: no es cosa nuestra)
+		[[ $linea == *"image: $RAIZ/cache/frames/"* ]] || return 1
+		visto=0
+	done <<<"$q"
+	return $visto
+}
+
+restos() {  # procesos nuestros que siguieran vivos (no debería haber ninguno)
+	# (bash o python ejecutándolos: un editor que los tenga abiertos, o una orden que los nombre, no)
+	pgrep -f "^([^ ]*/)?(bash|python[0-9.]*)( -[^ ]+)* $RAIZ/(bin/rotar\.sh|src/cielo_vivo\.py)( |\$)" 2>/dev/null
+}
+
+parar() {
+	systemctl --user stop "${UNIDADES[@]}" >/dev/null 2>&1
+	local p
+	p=$(restos)
+	if [[ -n $p ]]; then  # por si alguien lo lanzó a mano
+		log "quedaban procesos tras parar: $(tr '\n' ' ' <<<"$p")"
+		kill $p 2>/dev/null
+		sleep 0.5
+		p=$(restos); [[ -n $p ]] && kill -9 $p 2>/dev/null
+	fi
+}
+
+ultimo_estatico() {  # el fondo que había antes del nuestro (rotar.sh lo guarda), o cualquiera de la carpeta
+	local f
+	for f in "$ESTADO"/anterior-*; do [[ -f $f && -f $(<"$f") ]] && { cat "$f"; return; }; done
+	[[ -f $ESTADO/ultimo-estatico && -f $(<"$ESTADO/ultimo-estatico") ]] && cat "$ESTADO/ultimo-estatico"
+}
+
+estrenar() {  # estrenar CARPETA: parar, cambiar, limpiar lo que awww guarda de los de antes y volver a como estaba
+	local nuevo frames=$RAIZ/cache/frames viejo d l estaba=0 faltan prefijo
+	nuevo=$(realpath -e "$1" 2>/dev/null) || { echo "No existe: $1" >&2; return 1; }
+	[[ $nuevo == "$(realpath -m "$frames")" ]] && { echo "Esos son los que ya se ven" >&2; return 1; }
+	[[ -f $nuevo/ciclo.json ]] || { echo "Falta $nuevo/ciclo.json" >&2; return 1; }
+	for d in uno pano; do  # lo que hay ahora tiene que estar también en los nuevos, y entero
+		[[ -d $frames/$d && ! -d $nuevo/$d ]] && { echo "Falta $nuevo/$d" >&2; return 1; }
+	done
+	for d in "$nuevo"/uno/* "$nuevo"/pano/*; do
+		[[ -d $d && ! -L $d ]] || continue
+		faltan=$(python3 "$RAIZ/pruebas/frames_enteros.py" "$d") || { echo "No se ha podido revisar $d" >&2; return 1; }
+		[[ -z $faltan ]] || { echo "En $d faltan o están cortados los pasos: $(tr '\n' ' ' <<<"$faltan")" >&2; return 1; }
+	done
+	for d in uno/eDP-1 pano; do
+		[[ ! -d $nuevo/$d || -f $nuevo/$d/cielo.npz ]] || { echo "Falta $nuevo/$d/cielo.npz" >&2; return 1; }
+	done
+	for l in "$frames"/*; do  # la disposición elegida (frames/<monitor> → uno|pano/<monitor>), igual
+		[[ -L $l ]] || continue
+		[[ -e $nuevo/$(readlink "$l") ]] || { echo "Falta $nuevo/$(readlink "$l")" >&2; return 1; }
+		ln -sfn "$(readlink "$l")" "$nuevo/$(basename "$l")" || return 1
+	done
+	viejo=$RAIZ/_papelera/frames_$(date +%Y%m%d_%H%M%S)
+	mkdir -p "$RAIZ/_papelera"
+	activo && { estaba=1; parar; }
+	if ! mv -T "$frames" "$viejo" </dev/null; then
+		echo "No se han podido apartar los de antes; no se cambia nada" >&2
+		((estaba)) && "$0" on; return 1
+	fi
+	if ! mv -T "$nuevo" "$frames" </dev/null; then
+		mv -T "$viejo" "$frames" </dev/null
+		echo "No se han podido poner los nuevos; siguen los de antes" >&2
+		((estaba)) && "$0" on; return 1
+	fi
+	prefijo=$(realpath "$frames"); prefijo=${prefijo//\//_}  # awww los guarda por ruta, sin fecha: enseñaría los viejos
+	rm -f "${XDG_CACHE_HOME:-$HOME/.cache}"/awww/*/"${prefijo}"_* 2>/dev/null
+	log "fotogramas nuevos; los de antes, en $viejo"
+	echo "Fotogramas cambiados. Para volver a los de antes: outer-fondo estrenar $viejo"
+	((estaba)) && { "$0" on; return; }
+	return 0
+}
+
+case ${1:-estado} in
+	estrenar) estrenar "${2:-$RAIZ/cache/frames_nuevo}" ;;
+	on)
+		if activo; then echo "ya está puesto"; exit 0; fi
+		rm -f "$ESTADO/pausado" "$ESTADO/apagado"
+		img=$(awww query 2>/dev/null | sed -n 's/^.*image: //p' | head -1)  # para volver a él si algo falla
+		[[ -n $img && $img != "$RAIZ"/* ]] && printf '%s' "$img" >"$ESTADO/ultimo-estatico"
+		systemctl --user start "${UNIDADES[@]}" >/dev/null 2>&1
+		for _ in {1..40}; do nuestro_en_pantalla && break; sleep 0.5; done
+		if nuestro_en_pantalla; then
+			log "encendido"
+			echo "«Párate a mirar» puesto"
+		else
+			img=$(ultimo_estatico)
+			log "no llegó a verse en 20 s; vuelvo a ${img:-(ninguno)} · $(journalctl --user -u outer-wallpaper -n 3 --no-pager -o cat | tr '\n' ' ')"
+			: >"$ESTADO/apagado"
+			parar
+			[[ -n $img ]] && awww img "$img" --transition-type fade >/dev/null 2>&1
+			notify-send -u normal "Fondo de pantalla" "«Párate a mirar» no ha arrancado; vuelve el fondo anterior (detalles en $LOG)" 2>/dev/null
+			exit 1
+		fi
+		;;
+	off)
+		[[ -e $ESTADO/apagado ]] && ! systemctl --user is-active --quiet outer-wallpaper.service && { rm -f "$ESTADO/pausado"; exit 0; }
+		: >"$ESTADO/apagado"  # rotar.sh y cielo_vivo.py no arrancan aunque alguien reinicie el servicio
+		parar
+		rm -f "$ESTADO/pausado"
+		log "apagado"
+		;;
+	pausa)
+		activo || exit 0
+		parar
+		: >"$ESTADO/pausado"
+		log "en pausa"
+		;;
+	estado)
+		if activo; then echo activo
+		elif [[ -e $ESTADO/pausado ]]; then echo pausado
+		else echo apagado; fi
+		;;
+	-h | --help) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' ;;
+	*) echo "Uso: outer-fondo on|off|pausa|estado|estrenar" >&2; exit 1 ;;
+esac

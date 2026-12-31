@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# outer-mando: el panel del fondo (escena, eventos, fechas, ajustes y estado). Ayuda: outer-mando --help
+AQUI="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+exec env LD_PRELOAD=/usr/lib/libgtk4-layer-shell.so python3 "$AQUI/../src/mando.py" "$@"

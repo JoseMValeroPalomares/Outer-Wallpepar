@@ -1,0 +1,14 @@
+[Unit]
+Description=Fondo animado «Párate a mirar» (awww, ciclo de 22 min)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/Projects/outer-wallpaper/bin/rotar.sh
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=15
+
+[Install]
+WantedBy=graphical-session.target
